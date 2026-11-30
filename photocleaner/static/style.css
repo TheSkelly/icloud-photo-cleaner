@@ -185,3 +185,18 @@ progress { width: 100%; height: 10px; }
 .job .log code { font-size: 10px; }
 @keyframes fadein { from { opacity: 0; transform: translateY(8px); } }
 @media (max-width: 860px) { .jobs { left: 50%; transform: translateX(-50%); bottom: 84px; width: min(360px, calc(100% - 32px)); } }
+
+/* ---------- rename albums ---------- */
+dialog.wide { max-width: 760px; }
+.ren-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 6px 0 10px; }
+.ren-opts label { margin: 0; }
+.ren-list { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.ren-list table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ren-list td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ren-list tr:last-child td { border-bottom: 0; }
+.ren-list td.arrow { color: var(--muted); width: 18px; padding: 7px 0; }
+.ren-list td.new { font-weight: 600; }
+.ren-list tr.skip td { color: var(--muted); font-weight: 400; }
+.ren-list tr.off td.new { text-decoration: line-through; color: var(--muted); }
+.ren-list .why { display: block; font-size: 11px; font-weight: 400; color: #b26a00; }
+.ren-list td.n { color: var(--muted); text-align: right; white-space: nowrap; }

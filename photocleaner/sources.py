@@ -461,6 +461,19 @@ class ICloudSource:
             out.append(a)
         return out
 
+    def album_list(self) -> list[tuple[str, str]]:
+        """(album id, name) for every album you made. Quick: no photos read."""
+        return [(a.id, a.name) for a in self._my_albums()]
+
+    def rename_album(self, album_id: str, new_name: str) -> None:
+        album = next((a for a in self._my_albums() if a.id == album_id), None)
+        if album is None:
+            raise SourceError("That album is gone. Refresh and try again.")
+        rename = getattr(album, "rename", None)
+        if rename is None:
+            raise SourceError(f"iCloud doesn't allow renaming “{album.name}”.")
+        rename(new_name)
+
     def album_names(self) -> list[str]:
         all_albums = list(self.api.photos.albums)
         names = {a.name for a in all_albums if self._is_smart(a)}
@@ -691,6 +704,20 @@ class DemoSource:
 
     def album_names(self) -> list[str]:
         return list(self._albums)
+
+    def album_list(self) -> list[tuple[str, str]]:
+        # An album keeps its id (its first name) when renamed, like in iCloud.
+        names = getattr(self, "_names", {})
+        ids = {v: k for k, v in names.items()}
+        return [(ids.get(n, n), n) for n in self._albums if n not in SMART_ALBUMS]
+
+    def rename_album(self, album_id: str, new_name: str) -> None:
+        self._names = getattr(self, "_names", {})
+        current = self._names.get(album_id, album_id)
+        if current not in self._albums:
+            raise SourceError("That album is gone.")
+        self._albums[new_name] = self._albums.pop(current)
+        self._names[album_id] = new_name
 
     def album_item_ids(self, name: str) -> set[str]:
         return set(self._albums.get(name, set()))

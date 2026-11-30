@@ -96,6 +96,7 @@
         <h3>Albums</h3>
         <select id="album" aria-label="Album"><option value="">Whole library</option></select>
         <div id="album-note" class="muted small" hidden></div>
+        <button id="rename-open" class="ghost small wide">Rename albums by date…</button>
 
         <details id="more-filters">
           <summary>More filters</summary>
@@ -175,6 +176,13 @@
         <div id="prog-text" class="muted small"></div>
         <div class="muted small log">Log: <code id="prog-log"></code></div>
       </div>
+      <div id="job-rename" class="job" hidden>
+        <div class="job-head"><b id="ren-title">Renaming albums…</b><span class="spacer"></span>
+          <button id="ren-undo2" class="ghost small" hidden>Undo</button>
+          <button id="ren-dismiss" class="ghost small" hidden>Dismiss</button></div>
+        <progress id="ren-bar" max="1" value="0"></progress>
+        <div id="ren-msg" class="muted small"></div>
+      </div>
       <div id="job-album" class="job" hidden>
         <div class="job-head"><b id="alb-title">Adding to album…</b><span class="spacer"></span>
           <button id="alb-dismiss" class="ghost small" hidden>Dismiss</button></div>
@@ -220,6 +228,24 @@
     <div class="actions">
       <button id="alb-cancel" class="ghost">Close</button>
       <button id="alb-go" class="primary">Add to album</button>
+    </div>
+  </dialog>
+
+  <!-- Rename albums by date -->
+  <dialog id="dlg-rename" class="wide">
+    <h2>Rename albums by date</h2>
+    <p class="muted small">Each album gets the month and year its photos were taken. Any date already in a name (a year, a month, 03/2022…) is taken out first so every album matches. Untick any you want to leave alone. You can undo this afterwards.</p>
+    <div class="ren-opts">
+      <label class="inline">Style <select id="ren-fmt"></select></label>
+      <label class="check"><input type="checkbox" id="ren-range" checked> Show a range when photos span several months</label>
+    </div>
+    <div id="ren-list" class="ren-list"><p class="muted">Checking your albums…</p></div>
+    <p id="ren-error" class="error" hidden></p>
+    <div class="actions">
+      <button id="ren-undo" class="ghost small" hidden>Undo last rename</button>
+      <span class="spacer"></span>
+      <button id="ren-cancel" class="ghost">No, cancel</button>
+      <button id="ren-go" class="primary" disabled>Yes, rename</button>
     </div>
   </dialog>
 

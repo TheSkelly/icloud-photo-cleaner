@@ -9,6 +9,7 @@ import logging.handlers
 import os
 import secrets
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,8 @@ from .deleter import Deleter, DeleteError
 from .updater import Updater, cleanup_previous
 from .library import Filters, Library
 from .sources import DemoSource, ICloudSource, SourceError, thumb_cache_key
+
+LOG = logging.getLogger("photocleaner")
 
 STATIC = Path(__file__).parent / "static"
 SAFE_MODE_OFF_PHRASE = "REAL DELETES"
@@ -47,6 +50,7 @@ class AppState:
         self.apple_id: str | None = None
         self.ai: AIIndex | None = None
         self.album_job: dict[str, Any] | None = None
+        self.rename_job: dict[str, Any] | None = None
         self.resuming = False
 
     # The Apple ID of the last account that signed in, so the app can sign
@@ -427,6 +431,94 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     @app.get("/api/albums/job")
     def album_job():
         return {"job": st.album_job}
+
+    # ---- rename albums by date ------------------------------------------
+    from .renamer import DEFAULT_FORMAT, FORMATS
+
+    def rename_log_dir() -> Path:
+        return st.home / "logs" / "renames"
+
+    @app.get("/api/albums/rename/plan")
+    def rename_plan(fmt: str = DEFAULT_FORMAT, range: int = 1):  # noqa: A002
+        library = lib()
+        if fmt not in FORMATS:
+            raise HTTPException(400, "Unknown date style")
+        last = sorted(rename_log_dir().glob("*.json")) if not st.source.is_demo else []
+        return {"rows": library.rename_plan(fmt, bool(range)), "formats": FORMATS,
+                "can_undo": bool(last) or bool(getattr(st, "demo_rename_log", None))}
+
+    def start_rename(changes: list[dict[str, str]], undo: bool) -> dict[str, Any]:
+        library = lib()
+        if st.rename_job and st.rename_job["state"] == "running":
+            raise HTTPException(400, "Already renaming albums.")
+        job = {"state": "running", "total": len(changes), "done": 0, "failed": 0,
+               "error": None, "undo": undo, "errors": []}
+        st.rename_job = job
+        log_path = None
+        if not undo and not st.source.is_demo:
+            rename_log_dir().mkdir(parents=True, exist_ok=True)
+            log_path = rename_log_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+
+        def run():
+            done: list[dict[str, str]] = []
+            try:
+                for ch in changes:
+                    try:
+                        st.source.rename_album(ch["id"], ch["new"])
+                        library.album_renamed(ch["old"], ch["new"])
+                        done.append(ch)
+                        if log_path:  # written as we go, so Undo works even after a crash
+                            log_path.write_text(json.dumps(done, indent=1))
+                    except Exception as exc:  # noqa: BLE001
+                        LOG.warning("Rename %r failed", ch.get("old"), exc_info=True)
+                        job["failed"] += 1
+                        job["errors"].append(f"{ch.get('old')}: {exc}")
+                    job["done"] += 1
+                if st.source.is_demo and not undo:
+                    st.demo_rename_log = done
+                job["state"] = "done"
+            except Exception as exc:  # noqa: BLE001
+                job["state"] = "error"
+                job["error"] = str(exc)
+
+        threading.Thread(target=run, daemon=True).start()
+        return job
+
+    @app.post("/api/albums/rename")
+    def rename_albums(body: dict = Body(...)):
+        library = lib()
+        fmt = body.get("fmt") or DEFAULT_FORMAT
+        if fmt not in FORMATS:
+            raise HTTPException(400, "Unknown date style")
+        wanted = set(body.get("ids") or [])
+        # Names are worked out again here, not taken from the page.
+        rows = library.rename_plan(fmt, bool(body.get("range", True)))
+        changes = [{"id": r["id"], "old": r["old"], "new": r["new"]}
+                   for r in rows if r["id"] in wanted and not r.get("skip")]
+        if not changes:
+            raise HTTPException(400, "Nothing to rename.")
+        return start_rename(changes, undo=False)
+
+    @app.post("/api/albums/rename/undo")
+    def rename_undo():
+        lib()
+        if st.source.is_demo:
+            last = getattr(st, "demo_rename_log", None) or []
+            st.demo_rename_log = None
+        else:
+            logs = sorted(rename_log_dir().glob("*.json"))
+            if not logs:
+                raise HTTPException(400, "Nothing to undo.")
+            last = json.loads(logs[-1].read_text())
+            logs[-1].rename(logs[-1].with_suffix(".undone"))
+        if not last:
+            raise HTTPException(400, "Nothing to undo.")
+        back = [{"id": c["id"], "old": c["new"], "new": c["old"]} for c in reversed(last)]
+        return start_rename(back, undo=True)
+
+    @app.get("/api/albums/rename/job")
+    def rename_job():
+        return {"job": st.rename_job}
 
     # ---- AI search -----------------------------------------------------
     def ai_state():

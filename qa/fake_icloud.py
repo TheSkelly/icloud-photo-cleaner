@@ -61,6 +61,11 @@ class PhotoAlbum:
             if not a.deleted:
                 yield a
 
+    def rename(self, value):
+        STATE.setdefault("renamed", {})[self.id] = value
+        self.name = value
+        save()
+
     def add_photo(self, asset):
         if asset not in self._members:
             self._members.append(asset)
@@ -121,6 +126,10 @@ def build(n=2600, seed=7):
             by_id[i].deleted = True
         for name, rid, ids in data.get("albums", []):
             albums.append(PhotoAlbum(name, rid, [by_id[i] for i in ids]))
+        STATE["renamed"] = data.get("renamed", {})
+        for a in albums:
+            if a.id in STATE["renamed"]:
+                a.name = STATE["renamed"][a.id]
         STATE["uncertain_once"] = False
 
 
@@ -129,15 +138,18 @@ def _state_file():
     return Path(f) if f else None
 
 
+BASE_IDS = {"A1", "A2", "A3", "S1", "A9"}
+
+
 def save():
     f = _state_file()
     if not f:
         return
-    base = {"Vacation 2022", "Family", "Hikes", "Recent (smart)", "Everything (odd)"}
     f.write_text(json.dumps({
         "deleted": [p.id for p in STATE["photos"] if p.deleted],
         "albums": [[a.name, a.id, [p.id for p in a._members]] for a in STATE["albums"]
-                   if type(a) is PhotoAlbum and a.name not in base],
+                   if type(a) is PhotoAlbum and a.id not in BASE_IDS],
+        "renamed": STATE.get("renamed", {}),
     }))
 
 

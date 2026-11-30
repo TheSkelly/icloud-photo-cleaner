@@ -489,6 +489,84 @@ async function tickAlbum() {
   }
 }
 
+// ---------- rename albums by date ----------
+let REN = null;
+async function loadRenamePlan() {
+  $("ren-list").innerHTML = '<p class="muted" style="padding:10px">Checking your albums… (the first time can take a minute)</p>';
+  $("ren-go").disabled = true; err($("ren-error"));
+  try {
+    const q = new URLSearchParams({ fmt: $("ren-fmt").value || "mm/yyyy", range: $("ren-range").checked ? 1 : 0 });
+    REN = await api("/api/albums/rename/plan?" + q);
+  } catch (e) { $("ren-list").innerHTML = ""; return err($("ren-error"), e.message); }
+  if (!$("ren-fmt").options.length) {
+    $("ren-fmt").innerHTML = Object.entries(REN.formats).map(([k, v]) => `<option value="${k}">${escapeHtml(v)}</option>`).join("");
+  }
+  $("ren-undo").hidden = !REN.can_undo;
+  const rows = REN.rows;
+  if (!rows.length) { $("ren-list").innerHTML = '<p class="muted" style="padding:10px">You have no albums of your own yet.</p>'; return; }
+  $("ren-list").innerHTML = "<table>" + rows.map((r, i) => r.skip
+    ? `<tr class="skip"><td></td><td>${escapeHtml(r.old)}</td><td class="arrow"></td><td class="new">left as is (${escapeHtml(r.skip)})</td><td class="n">${r.photos.toLocaleString()}</td></tr>`
+    : `<tr data-i="${i}"><td><input type="checkbox" checked data-id="${escapeHtml(r.id)}"></td><td>${escapeHtml(r.old)}</td><td class="arrow">→</td>` +
+      `<td class="new">${escapeHtml(r.new)}${r.stripped ? '<span class="why">A date or year was taken out of the old name. Untick if it should stay.</span>' : ""}</td>` +
+      `<td class="n">${r.photos.toLocaleString()} photo${r.photos === 1 ? "" : "s"}</td></tr>`).join("") + "</table>";
+  $("ren-list").querySelectorAll("input[type=checkbox]").forEach((c) => c.onchange = () => { c.closest("tr").classList.toggle("off", !c.checked); countRename(); });
+  countRename();
+}
+function countRename() {
+  const n = $("ren-list").querySelectorAll("input[type=checkbox]:checked").length;
+  $("ren-go").disabled = n === 0;
+  $("ren-go").textContent = n ? `Yes, rename ${n} album${n === 1 ? "" : "s"}` : "Yes, rename";
+}
+$("rename-open").onclick = () => { $("dlg-rename").showModal(); loadRenamePlan(); };
+$("ren-fmt").onchange = loadRenamePlan;
+$("ren-range").onchange = loadRenamePlan;
+$("ren-cancel").onclick = () => $("dlg-rename").close();
+$("ren-go").onclick = async () => {
+  const ids = [...$("ren-list").querySelectorAll("input[type=checkbox]:checked")].map((c) => c.dataset.id);
+  $("ren-go").disabled = true;
+  try {
+    await api("/api/albums/rename", { body: { fmt: $("ren-fmt").value, range: $("ren-range").checked, ids } });
+    $("dlg-rename").close();
+    startRenameCard("Renaming albums…");
+  } catch (e) { err($("ren-error"), e.message); $("ren-go").disabled = false; }
+};
+async function undoRename() {
+  try {
+    await api("/api/albums/rename/undo", { body: {} });
+    if ($("dlg-rename").open) $("dlg-rename").close();
+    startRenameCard("Putting the old names back…");
+  } catch (e) { alertBox(e.message); }
+}
+$("ren-undo").onclick = undoRename;
+$("ren-undo2").onclick = undoRename;
+$("ren-dismiss").onclick = () => { $("job-rename").hidden = true; };
+function startRenameCard(title) {
+  clearTimeout(S.renHide);
+  $("ren-title").textContent = title; $("ren-msg").textContent = ""; $("ren-bar").value = 0;
+  $("ren-undo2").hidden = true; $("ren-dismiss").hidden = true;
+  $("job-rename").hidden = false;
+  tickRename();
+}
+async function tickRename() {
+  let job;
+  try { ({ job } = await api("/api/albums/rename/job")); } catch { return setTimeout(tickRename, 1500); }
+  if (!job) return;
+  $("ren-bar").max = job.total || 1; $("ren-bar").value = job.done;
+  $("ren-msg").textContent = `${job.done.toLocaleString()} of ${job.total.toLocaleString()}` + (job.failed ? `, ${job.failed} failed` : "");
+  if (job.state === "running") return setTimeout(tickRename, 500);
+  const ok = job.done - job.failed;
+  $("ren-title").textContent = job.state === "error" ? "Renaming stopped" : job.undo ? "Old names are back" : "Albums renamed";
+  $("ren-msg").textContent = job.state === "error" ? job.error
+    : `${ok.toLocaleString()} album${ok === 1 ? "" : "s"} ${job.undo ? "restored" : "renamed"}.` + (job.failed ? ` ${job.failed} couldn't be changed: ${job.errors.slice(0, 2).join("; ")}` : "");
+  $("ren-undo2").hidden = job.undo || ok === 0;
+  $("ren-dismiss").hidden = false;
+  // Show the new names everywhere; keep the album you're looking at selected.
+  const cur = $("album").value;
+  await loadAlbums();
+  if (cur && cur !== "__no_album__" && ![...$("album").options].some((o) => o.value === cur)) { $("album").value = ""; }
+  S.noteFor = null; reload(true);
+}
+
 // ---------- AI search ----------
 function fmtEta(s) {
   if (s < 90) return "1 minute";

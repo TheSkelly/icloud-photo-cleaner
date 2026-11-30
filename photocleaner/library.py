@@ -337,6 +337,38 @@ class Library:
                     row["photos"] = len((self._album_members or {}).get(name, mine))
                     break
 
+    def rename_plan(self, fmt: str, use_range: bool = True) -> list[dict[str, Any]]:
+        """Old name -> new name for every album, from its photos' dates."""
+        from .renamer import new_name, strip_dates
+        self.ids_in_any_album()
+        rows = []
+        for album_id, name in self.source.album_list():
+            ids = (self._album_members or {}).get(name)
+            if ids is None:
+                ids = self.album_ids(name)
+            with self._lock:
+                dates = [self.items[i].taken for i in ids if i in self.items]
+            new = new_name(name, dates, fmt, use_range)
+            row = {"id": album_id, "old": name, "new": new, "photos": len(dates),
+                   "stripped": strip_dates(name) != name.strip()}
+            if new is None:
+                row["skip"] = "no photos"
+            elif new == name:
+                row["skip"] = "already named this way"
+            rows.append(row)
+        rows.sort(key=lambda r: (bool(r.get("skip")), r["old"].lower()))
+        return rows
+
+    def album_renamed(self, old: str, new: str) -> None:
+        """Keep what we know about an album under its new name."""
+        with self._lock:
+            for d in (self._album_cache, self._added_here, self._album_members or {}):
+                if old in d:
+                    d[new] = d.pop(old) | d.get(new, set())
+            for row in self._album_report or []:
+                if row["name"] == old:
+                    row["name"] = new
+
     def albums_changed(self, name: str | None = None) -> None:
         if name is not None:
             self._album_cache.pop(name, None)
