@@ -130,16 +130,26 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
 
     // Dry run: delete does nothing
     ok("dry run is on at start", await pg.isChecked("#safe-toggle"));
+    for (let i = 0; i < 30 && (await pg.isVisible("#job-album")); i++) await w(200);
+    ok("album card hid itself when done", !(await pg.isVisible("#job-album")));
     for (const t of (await pg.$$("#grid .tile")).slice(0, 3)) await t.click();
-    await pg.click("#delete-btn"); await w(500);
+    await pg.keyboard.press("Delete"); await w(500);
+    ok("Delete key asks Yes / No for the selection", await pg.isVisible("#dlg-delete") && /3 item/.test(await pg.innerText("#del-title")), await pg.innerText("#del-title"));
     ok("delete review opens in dry-run mode", /dry run/i.test(await pg.innerText("#del-title")));
     ok("delete asks Yes / No, no typing", await pg.isVisible("#del-go") && !(await pg.$("#del-input")) && /Yes/.test(await pg.innerText("#del-go")));
     await pg.click("#del-go");
     for (let i = 0; i < 40 && !/finished|Stopped|wrong/.test(await pg.innerText("#prog-title")); i++) await w(250);
     ok("dry run deletes nothing", /Nothing was deleted/.test(await pg.innerText("#prog-title")));
     ok("delete progress is a bottom card; the app stays usable", await pg.isVisible("#job-delete") && !(await pg.evaluate(() => [...document.querySelectorAll("dialog")].some((d) => d.open))));
-    await pg.click("#prog-close"); await settle();
+    await w(4800);
+    ok("delete card hides itself when done", !(await pg.isVisible("#job-delete")));
+    await settle();
     ok("count unchanged after dry run", (await count()) === E.all);
+    await pg.click("#grid .tile"); await pg.keyboard.press("Backspace"); await w(400);
+    ok("Backspace (Mac delete key) asks too", await pg.isVisible("#dlg-delete"));
+    await pg.click("#del-cancel"); await w(200); await pg.click("#sel-clear");
+    await pg.focus("#ai"); await pg.keyboard.type("x"); await pg.keyboard.press("Backspace"); await w(300);
+    ok("Backspace while typing in a box doesn't delete", !(await pg.isVisible("#dlg-delete"))); await settle();
 
     // Turn dry run off with the switch (one confirm, no typing), real delete of 2
     await pg.click("#safe-switch"); await w(400);
@@ -149,7 +159,7 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     await pg.click("#safe-switch"); await w(300); await pg.click("#safe-go"); await w(500);
     ok("dry run off after confirm", !(await pg.isChecked("#safe-toggle")) && /off/.test(await pg.innerText("#safe-label")));
     await shot("dry-run-off");
-    await pg.click("#sel-clear");
+    if (await pg.isVisible("#sel-clear")) await pg.click("#sel-clear");
     for (const t of (await pg.$$("#grid .tile")).slice(0, 2)) await t.click();
     await pg.click("#delete-btn"); await w(500);
     ok("real delete review says it's real", /real delete/.test(await pg.innerText("#del-mode")));
@@ -164,7 +174,8 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     for (let i = 0; i < 60 && !/finished|Stopped|wrong/.test(await pg.innerText("#prog-title")); i++) await w(300);
     console.log("      real delete took", Date.now() - t0, "ms");
     ok("real delete finished", /Delete finished/.test(await pg.innerText("#prog-title")), await pg.innerText("#prog-title"));
-    await pg.click("#prog-close"); await settle();
+    if (await pg.isVisible("#prog-close")) await pg.click("#prog-close");
+    await settle();
     ok("deleted items gone from grid", (await count()) === E.all - 2, String(await count()));
     await pg.click("#safe-switch"); await w(500);
     ok("dry run back on with one click", await pg.isChecked("#safe-toggle"));

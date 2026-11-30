@@ -417,7 +417,8 @@ async function tickProgress() {
     j.state === "cancelled" ? "Stopped" : `Something went wrong: ${j.error}`;
   $("prog-stop").hidden = true; $("prog-close").hidden = false;
   if (!j.dry_run) { reload(true); refreshCounts(); }
-  if (j.state === "done" && !j.failed) S.delHide = setTimeout(() => { $("job-delete").hidden = true; }, 12000);
+  // Finished cleanly (or stopped by you): the card goes away by itself. Problems stay until you close them.
+  if ((j.state === "done" && !j.failed) || j.state === "cancelled") S.delHide = setTimeout(() => { $("job-delete").hidden = true; }, 4000);
 }
 $("prog-stop").onclick = () => api("/api/delete/cancel", { body: {} });
 $("prog-close").onclick = () => { $("job-delete").hidden = true; };
@@ -490,7 +491,7 @@ async function tickAlbum() {
     // Photos just added drop out of "Not in any album" (and show up in that album) right away.
     S.noteFor = null;  // refresh the album counts too
     reload(true); refreshCounts();
-    if (!job.failed) S.albHide = setTimeout(() => { $("job-album").hidden = true; }, 8000);
+    if (!job.failed) S.albHide = setTimeout(() => { $("job-album").hidden = true; }, 4000);
     else $("alb-dismiss").hidden = false;
   } else {
     $("alb-title").textContent = "Couldn't add to the album";
@@ -557,13 +558,21 @@ $("pv-delete").onclick = () => startDelete([PV.id]);
 $("pv-album").onclick = () => openAlbumDialog([PV.id]);
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
+  if ($("dlg-delete").open || $("dlg-album").open) return;
   if ($("dlg-preview").open) {
     if (e.key === "ArrowRight") { e.preventDefault(); stepPreview(1); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); stepPreview(-1); }
     else if (e.key === " " && document.activeElement?.tagName !== "VIDEO") { e.preventDefault(); $("dlg-preview").close(); }
+    else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); startDelete([PV.id]); }
     return;
   }
   if (typing || document.querySelector("dialog[open]")) return;
+  // Delete (or Backspace, the Mac "delete" key) asks the same Yes / No as the Delete button.
+  if ((e.key === "Delete" || e.key === "Backspace") && !$("screen-main").hidden && S.selected.size) {
+    e.preventDefault();
+    startDelete([...S.selected]);
+    return;
+  }
   if (e.key === " " && !$("screen-main").hidden && S.order.length) {
     e.preventDefault();
     openPreview(S.lastClicked && S.order.includes(S.lastClicked) ? S.lastClicked : S.order[0]);
@@ -640,6 +649,9 @@ async function tickRename() {
     : `${ok.toLocaleString()} album${ok === 1 ? "" : "s"} ${job.undo ? "restored" : "renamed"}.` + (job.failed ? ` ${job.failed} couldn't be changed: ${job.errors.slice(0, 2).join("; ")}` : "");
   $("ren-undo2").hidden = job.undo || ok === 0;
   $("ren-dismiss").hidden = false;
+  // A clean rename hides itself after a bit (long enough to hit Undo; Undo is also in the rename window).
+  clearTimeout(S.renHide);
+  if (job.state !== "error" && !job.failed) S.renHide = setTimeout(() => { $("job-rename").hidden = true; }, job.undo ? 4000 : 10000);
   // Show the new names everywhere; keep the album you're looking at selected.
   const cur = $("album").value;
   await loadAlbums();
