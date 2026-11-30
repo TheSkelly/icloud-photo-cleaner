@@ -337,7 +337,7 @@ class Library:
                     row["photos"] = len((self._album_members or {}).get(name, mine))
                     break
 
-    def rename_plan(self, fmt: str, use_range: bool = True) -> list[dict[str, Any]]:
+    def rename_plan(self, fmt: str, use_range: bool = False) -> list[dict[str, Any]]:
         """Old name -> new name for every album, from its photos' dates."""
         from .renamer import new_name, strip_dates
         self.ids_in_any_album()

@@ -1,4 +1,4 @@
-"""Rename albums to "<name> <month/year>" from the dates of their photos.
+"""Rename albums to "<name> MONTH YEAR" from the date of their earliest photo.
 
 Any date already in an album's name (a year, a month, 03/2022, Dec 2021,
 2022-03-14 ...) is taken out first, so every album ends up in one style.
@@ -12,12 +12,13 @@ from datetime import datetime
 from typing import Iterable
 
 FORMATS = {
-    "mm/yyyy": "03/2022",
+    "MONTH yyyy": "MARCH 2022",
     "month yyyy": "March 2022",
+    "mm/yyyy": "03/2022",
     "mon yyyy": "Mar 2022",
     "yyyy-mm": "2022-03",
 }
-DEFAULT_FORMAT = "mm/yyyy"
+DEFAULT_FORMAT = "MONTH yyyy"
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
@@ -57,6 +58,8 @@ def strip_dates(name: str) -> str:
 
 
 def _label(d: datetime, fmt: str) -> str:
+    if fmt == "MONTH yyyy":
+        return f"{MONTHS[d.month - 1].upper()} {d.year}"
     if fmt == "month yyyy":
         return f"{MONTHS[d.month - 1]} {d.year}"
     if fmt == "mon yyyy":
@@ -66,24 +69,28 @@ def _label(d: datetime, fmt: str) -> str:
     return f"{d.month:02d}/{d.year}"
 
 
-def date_label(dates: Iterable[datetime], fmt: str = DEFAULT_FORMAT, use_range: bool = True) -> str | None:
-    """Month/year for a set of photo dates. When the photos span several
-    months, a range from first to last month (ignoring a few stray photos at
-    either end of big albums)."""
+def date_label(dates: Iterable[datetime], fmt: str = DEFAULT_FORMAT, use_range: bool = False) -> str | None:
+    """Month/year for a set of photo dates. By default the month of the
+    earliest photo. With use_range, a range from first to last month
+    (ignoring a few stray photos at either end of big albums)."""
     ds = sorted(d.astimezone() if d.tzinfo else d for d in dates)
     if not ds:
         return None
+    if not use_range:
+        return _label(ds[0], fmt)
     if len(ds) >= 20:  # drop the oldest and newest 5% so one stray photo doesn't stretch the range
         cut = len(ds) // 20
         ds = ds[cut: len(ds) - cut]
     first, last = ds[0], ds[-1]
-    if not use_range or (first.year, first.month) == (last.year, last.month):
-        # One month (or ranges off): the month most of the photos are from.
+    if (first.year, first.month) == (last.year, last.month):
+        # One month: the month most of the photos are from.
         months: dict[tuple[int, int], int] = {}
         for d in ds:
             months[(d.year, d.month)] = months.get((d.year, d.month), 0) + 1
         y, m = max(months, key=lambda k: (months[k], k))
         return _label(datetime(y, m, 1), fmt)
+    if fmt == "MONTH yyyy" and first.year == last.year:
+        return f"{MONTHS[first.month - 1].upper()}-{MONTHS[last.month - 1].upper()} {first.year}"
     if fmt == "month yyyy" and first.year == last.year:
         return f"{MONTHS[first.month - 1]}-{MONTHS[last.month - 1]} {first.year}"
     if fmt == "mon yyyy" and first.year == last.year:
@@ -92,7 +99,7 @@ def date_label(dates: Iterable[datetime], fmt: str = DEFAULT_FORMAT, use_range: 
 
 
 def new_name(old: str, dates: Iterable[datetime], fmt: str = DEFAULT_FORMAT,
-             use_range: bool = True) -> str | None:
+             use_range: bool = False) -> str | None:
     label = date_label(dates, fmt, use_range)
     if label is None:
         return None

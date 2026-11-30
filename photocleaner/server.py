@@ -488,7 +488,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         return st.home / "logs" / "renames"
 
     @app.get("/api/albums/rename/plan")
-    def rename_plan(fmt: str = DEFAULT_FORMAT, range: int = 1):  # noqa: A002
+    def rename_plan(fmt: str = DEFAULT_FORMAT, range: int = 0):  # noqa: A002
         library = lib()
         if fmt not in FORMATS:
             raise HTTPException(400, "Unknown date style")
@@ -541,7 +541,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
             raise HTTPException(400, "Unknown date style")
         wanted = set(body.get("ids") or [])
         # Names are worked out again here, not taken from the page.
-        rows = library.rename_plan(fmt, bool(body.get("range", True)))
+        rows = library.rename_plan(fmt, bool(body.get("range", False)))
         changes = [{"id": r["id"], "old": r["old"], "new": r["new"]}
                    for r in rows if r["id"] in wanted and not r.get("skip")]
         if not changes:

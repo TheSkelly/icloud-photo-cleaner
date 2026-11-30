@@ -37,18 +37,20 @@ def d(y, m, day=15):
 
 
 def test_labels():
-    assert date_label([d(2022, 3), d(2022, 3, 20)]) == "03/2022"
-    assert date_label([d(2022, 3), d(2022, 5)]) == "03/2022-05/2022"
-    assert date_label([d(2022, 3), d(2022, 5)], use_range=False) in ("03/2022", "05/2022")
-    assert date_label([d(2022, 3), d(2022, 5)], "month yyyy") == "March-May 2022"
-    assert date_label([d(2021, 12), d(2022, 1)], "mon yyyy") == "Dec 2021-Jan 2022"
+    assert date_label([d(2022, 3), d(2022, 3, 20)]) == "MARCH 2022"
+    # The earliest photo wins, no ranges, and stray early photos still count.
+    assert date_label([d(2022, 5), d(2022, 3), d(2023, 1)]) == "MARCH 2022"
+    assert date_label([d(2019, 1)] + [d(2023, 7)] * 30) == "JANUARY 2019"
+    assert date_label([d(2022, 3), d(2022, 5)], "mm/yyyy") == "03/2022"
+    assert date_label([d(2022, 3), d(2022, 5)], use_range=True) == "MARCH-MAY 2022"
+    assert date_label([d(2022, 3), d(2022, 5)], "month yyyy", use_range=True) == "March-May 2022"
+    assert date_label([d(2021, 12), d(2022, 1)], "mon yyyy", use_range=True) == "Dec 2021-Jan 2022"
     assert date_label([d(2022, 3)], "yyyy-mm") == "2022-03"
-    # One stray old photo in a big album doesn't stretch the range.
-    many = [d(2023, 7, i) for i in range(1, 29)] + [d(2009, 1)]
-    assert date_label(many) == "07/2023"
     assert date_label([]) is None
-    assert new_name("Vacation 2019", [d(2022, 3)]) == "Vacation 03/2022"
-    assert new_name("2021", [d(2021, 6)]) == "06/2021"
+    assert new_name("Vacation 2019", [d(2022, 3)]) == "Vacation MARCH 2022"
+    assert new_name("2021", [d(2021, 6)]) == "JUNE 2021"
+    assert new_name("Trip MARCH 2026", [d(2026, 2)]) == "Trip FEBRUARY 2026"
+    assert new_name("Trip 02\\2026", [d(2026, 2)]) == "Trip FEBRUARY 2026"
 
 
 def test_rename_preview_rename_and_undo(tmp_path):
@@ -59,13 +61,13 @@ def test_rename_preview_rename_and_undo(tmp_path):
             break
         time.sleep(0.01)
     before = set(client.get("/api/albums", headers=H).json()["albums"])
-    plan = client.get("/api/albums/rename/plan", headers=H, params={"fmt": "mm/yyyy"}).json()
+    plan = client.get("/api/albums/rename/plan", headers=H, ).json()
     rows = {r["old"]: r for r in plan["rows"]}
     assert "Favorites" not in rows and "Screenshots" not in rows  # Apple's own albums aren't touched
     vac = rows["Vacation 2023"]
-    assert vac["new"] in ("Vacation 07/2023", "Vacation 08/2023", "Vacation 07/2023-08/2023") and vac["stripped"]
+    assert vac["new"] in ("Vacation JULY 2023", "Vacation AUGUST 2023") and vac["stripped"]
     pick = [r["id"] for r in plan["rows"] if not r.get("skip")]
-    job = client.post("/api/albums/rename", headers=H, json={"fmt": "mm/yyyy", "ids": pick}).json()
+    job = client.post("/api/albums/rename", headers=H, json={"ids": pick}).json()
     for _ in range(300):
         job = client.get("/api/albums/rename/job", headers=H).json()["job"]
         if job["state"] != "running":

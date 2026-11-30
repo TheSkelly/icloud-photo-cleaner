@@ -576,7 +576,7 @@ async function loadRenamePlan() {
   $("ren-list").innerHTML = '<p class="muted" style="padding:10px">Checking your albums… (the first time can take a minute)</p>';
   $("ren-go").disabled = true; err($("ren-error"));
   try {
-    const q = new URLSearchParams({ fmt: $("ren-fmt").value || "mm/yyyy", range: $("ren-range").checked ? 1 : 0 });
+    const q = new URLSearchParams({ fmt: $("ren-fmt").value || "MONTH yyyy", range: 0 });
     REN = await api("/api/albums/rename/plan?" + q);
   } catch (e) { $("ren-list").innerHTML = ""; return err($("ren-error"), e.message); }
   if (!$("ren-fmt").options.length) {
@@ -600,13 +600,12 @@ function countRename() {
 }
 $("rename-open").onclick = () => { $("dlg-rename").showModal(); loadRenamePlan(); };
 $("ren-fmt").onchange = loadRenamePlan;
-$("ren-range").onchange = loadRenamePlan;
 $("ren-cancel").onclick = () => $("dlg-rename").close();
 $("ren-go").onclick = async () => {
   const ids = [...$("ren-list").querySelectorAll("input[type=checkbox]:checked")].map((c) => c.dataset.id);
   $("ren-go").disabled = true;
   try {
-    await api("/api/albums/rename", { body: { fmt: $("ren-fmt").value, range: $("ren-range").checked, ids } });
+    await api("/api/albums/rename", { body: { fmt: $("ren-fmt").value, range: false, ids } });
     $("dlg-rename").close();
     startRenameCard("Renaming albums…");
   } catch (e) { err($("ren-error"), e.message); $("ren-go").disabled = false; }
