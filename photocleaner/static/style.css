@@ -92,3 +92,10 @@ progress { width: 100%; height: 10px; }
 }
 .row2 > label { min-width: 0; }
 .row2.dates { grid-template-columns: 1fr; gap: 0; }
+
+#ai { margin-bottom: 6px; }
+.ai-btns { display: flex; gap: 6px; margin-bottom: 18px; }
+#ai-status { margin: 0 0 6px; }
+.tile .cap { position: absolute; left: 0; right: 0; top: 26px; padding: 0 6px; font-size: 10px; color: #fff;
+             text-shadow: 0 1px 2px rgba(0,0,0,.8); display: none; }
+.tile:hover .cap { display: block; }

@@ -11,7 +11,18 @@ It runs entirely on your own computer. It opens in your web browser at a private
 - Filters by type (photos, videos, Live Photos, screenshots), album, date range, file size, file type and file name
 - Finds likely duplicates (same size, dimensions and capture time) and can select every extra copy while keeping one
 - Selects in bulk: click, Shift+click for a range, or "Select all matching" for everything the filters show
+- **Albums:** creates new iCloud albums and adds the selected photos to them. Albums show up in Photos on all your devices; photos stay in your library and take no extra space.
+- **AI search:** Claude looks at a small thumbnail of each photo once and tags it (meme, receipt, screenshot, dog, beach, blurry, accidental and so on). Then you can search for things like "memes" or "receipts", combine that with the other filters, and select, album or delete the results.
 - Deletes in bulk, with several layers of protection (below)
+
+## AI search setup
+
+1. Get an API key at [console.anthropic.com](https://console.anthropic.com). Usage is billed to that account.
+2. Click **Analyze photos…**, paste the key and pick a model. The key is stored in your computer's keychain.
+3. The dialog shows how many photos will be analyzed and the estimated cost before you start. Rough costs per 10,000 photos: Claude Opus 5.5 about $19, Claude Sonnet 5.5 about $10, Claude Haiku 5.5 about $0.50.
+4. Each photo is analyzed once; results are saved on your computer, so searching afterwards is free. Tip: set filters first (for example only Screenshots) to analyze just those.
+
+Only small thumbnails are sent to Anthropic, and only when you press Start. Videos are skipped.
 
 ## Safety
 
@@ -31,10 +42,12 @@ It runs entirely on your own computer. It opens in your web browser at a private
 ### Option A: download the ready-made app
 Open the latest run under **Actions → Test and build** on GitHub and download `iCloudPhotoCleaner-mac` or `iCloudPhotoCleaner-windows`.
 
-- **Mac:** unzip, then right-click `iCloudPhotoCleaner` and choose **Open** (the app isn't signed with an Apple developer certificate, so the first launch needs this).
-- **Windows:** unzip and double-click `iCloudPhotoCleaner.exe`. If SmartScreen warns you, choose **More info → Run anyway**.
+Download from the [Releases page](../../releases/latest):
 
-A small window opens and your browser shows the app. Close that window to quit.
+- **Mac:** `iCloud-Photo-Cleaner-mac-apple-silicon.dmg` (M1 or newer) or `...-intel.dmg` (older Macs). Open it and drag **iCloud Photo Cleaner** into **Applications**. The first time, right-click the app and choose **Open** (it isn't signed with a paid Apple developer certificate, so macOS asks once). If macOS says it "is damaged", run `xattr -cr "/Applications/iCloud Photo Cleaner.app"` in Terminal.
+- **Windows:** `iCloudPhotoCleaner.exe`. If SmartScreen warns you, choose **More info → Run anyway**.
+
+The app opens in its own window. Close the window to quit.
 
 ### Option B: run from the source
 Needs Python 3.10 or newer from [python.org](https://www.python.org/downloads/).
@@ -71,6 +84,7 @@ Code layout:
 | --- | --- |
 | `photocleaner/sources.py` | iCloud adapter (pyicloud) and the fake demo library |
 | `photocleaner/library.py` | In-memory index, filters, sorting, duplicate finder |
+| `photocleaner/ai.py` | Claude photo tagging, cost estimate, tag search |
 | `photocleaner/deleter.py` | Two-step plan/confirm delete, safe mode, batching, logs |
 | `photocleaner/server.py` | Local API (127.0.0.1 only, token protected) |
 | `photocleaner/static/` | The web interface |

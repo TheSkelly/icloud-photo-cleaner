@@ -54,6 +54,13 @@
 
     <div class="layout">
       <aside class="filters">
+        <h3>AI search</h3>
+        <input id="ai" type="search" placeholder="e.g. memes, receipts, dogs">
+        <p id="ai-status" class="muted small"></p>
+        <div class="ai-btns">
+          <button id="ai-open" class="ghost small">Analyze photos…</button>
+          <button id="ai-stop" class="ghost small" hidden>Stop</button>
+        </div>
         <h3>Show</h3>
         <div class="seg" id="kind">
           <button data-v="all" class="on">All</button>
@@ -100,6 +107,7 @@
           <button id="sel-dups" class="ghost small" title="Selects every extra copy and keeps the oldest one of each set">Select duplicate extras</button>
           <button id="sel-clear" class="ghost small">Clear</button>
           <span id="sel-count" class="muted"></span>
+          <button id="album-btn" class="primary" disabled>Add to album…</button>
           <button id="delete-btn" class="danger" disabled>Delete selected…</button>
         </div>
         <p class="tip muted">Click to select. Shift+click to select a range.</p>
@@ -146,6 +154,38 @@
     <div class="actions">
       <button id="safe-cancel" class="ghost">Keep safe mode on</button>
       <button id="safe-go" class="danger">Turn off safe mode</button>
+    </div>
+  </dialog>
+
+  <!-- Add to album -->
+  <dialog id="dlg-album">
+    <h2>Add <span id="alb-count"></span> to an album</h2>
+    <p class="muted small">In iCloud, albums are collections. Photos stay in your library, take no extra space, and show up in the album on all your devices.</p>
+    <label>Album <select id="alb-select"></select></label>
+    <label id="alb-new-wrap" hidden>New album name <input id="alb-new" maxlength="100"></label>
+    <p id="alb-msg" class="muted"></p>
+    <p id="alb-error" class="error" hidden></p>
+    <div class="actions">
+      <button id="alb-cancel" class="ghost">Close</button>
+      <button id="alb-go" class="primary">Add to album</button>
+    </div>
+  </dialog>
+
+  <!-- AI settings / analyze -->
+  <dialog id="dlg-ai">
+    <h2>Analyze photos with Claude</h2>
+    <p class="muted small">Claude looks at a small thumbnail of each photo once and tags it (meme, receipt, dog, screenshot and so on). After that, AI search is instant and free. Only thumbnails are sent to Anthropic, and only when you press Start. Videos are skipped.</p>
+    <div id="ai-key-wrap">
+      <label>Anthropic API key <input id="ai-key" type="password" placeholder="sk-ant-…" autocomplete="off"></label>
+      <p class="muted small">Get one at console.anthropic.com. It's saved in your computer's keychain, not in a file.</p>
+    </div>
+    <p id="ai-key-ok" class="small" hidden>API key saved. <button id="ai-key-clear" class="ghost small">Remove key</button></p>
+    <label>Model <select id="ai-model"></select></label>
+    <p id="ai-est"></p>
+    <p id="ai-error" class="error" hidden></p>
+    <div class="actions">
+      <button id="ai-cancel" class="ghost">Close</button>
+      <button id="ai-go" class="primary">Start</button>
     </div>
   </dialog>
 

@@ -1,0 +1,154 @@
+"""Albums and AI search, using the demo library and a stand-in for Claude."""
+
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from photocleaner import ai as ai_mod
+from photocleaner.server import create_app
+
+TOKEN = "t"
+H = {"X-App-Token": TOKEN}
+
+
+@pytest.fixture
+def c(tmp_path):
+    app = create_app(token=TOKEN, home=tmp_path)
+    client = TestClient(app)
+    client.post("/api/demo", headers=H)
+    lib = app.state.app_state.library
+    for _ in range(200):
+        if lib.scan_state == "done":
+            break
+        time.sleep(0.01)
+    return client, app.state.app_state
+
+
+def wait(fn):
+    for _ in range(500):
+        v = fn()
+        if v and v["state"] != "running":
+            return v
+        time.sleep(0.01)
+    raise AssertionError("timed out")
+
+
+def test_create_album_and_add(c):
+    client, st = c
+    r = client.post("/api/albums/create", headers=H, json={"name": "Keepers"})
+    assert "Keepers" in r.json()["albums"]
+    ids = [f"demo-{i:05d}" for i in range(10)]
+    client.post("/api/albums/add", headers=H, json={"album": "Keepers", "ids": ids})
+    job = wait(lambda: client.get("/api/albums/job", headers=H).json()["job"])
+    assert job["state"] == "done" and job["done"] == 10 and job["failed"] == 0
+    got = client.get("/api/items", headers=H, params={"album": "Keepers"}).json()
+    assert got["total"] == 10
+    # Adding again is harmless and nothing is deleted.
+    client.post("/api/albums/add", headers=H, json={"album": "Keepers", "ids": ids})
+    wait(lambda: client.get("/api/albums/job", headers=H).json()["job"])
+    assert client.get("/api/items", headers=H, params={"album": "Keepers"}).json()["total"] == 10
+    assert st.source.deleted == set()
+
+
+def test_album_needs_name(c):
+    client, _ = c
+    assert client.post("/api/albums/create", headers=H, json={"name": "  "}).status_code == 400
+
+
+def test_ai_analyze_and_search_memes(c):
+    client, st = c
+    est = client.post("/api/ai/estimate", headers=H, json={"filters": {}}).json()
+    assert est["count"] > 0
+    client.post("/api/ai/analyze", headers=H, json={"filters": {}})
+    wait(lambda: client.get("/api/ai", headers=H).json()["job"])
+    state = client.get("/api/ai", headers=H).json()
+    assert state["analyzed"] == state["images"]
+    memes = client.get("/api/items", headers=H, params={"ai": "memes", "limit": 500}).json()
+    truth = {i for i, s in st.source._subjects.items() if s == "meme"}
+    assert memes["total"] == len(truth) > 0
+    assert {i["id"] for i in memes["items"]} == truth
+    assert all("meme" in i["tags"] for i in memes["items"])
+    # Second estimate: nothing left to analyze.
+    assert client.post("/api/ai/estimate", headers=H, json={"filters": {}}).json()["count"] == 0
+    # Results persist across sign-in.
+    client.post("/api/logout", headers=H)
+    client.post("/api/demo", headers=H)
+    time.sleep(0.2)
+    again = client.get("/api/items", headers=H, params={"ai": "meme"}).json()
+    assert again["total"] == len(truth)
+
+
+def test_ai_combined_with_filters_and_select_all(c):
+    client, st = c
+    client.post("/api/ai/analyze", headers=H, json={"filters": {}})
+    wait(lambda: client.get("/api/ai", headers=H).json()["job"])
+    ids = client.post("/api/select", headers=H,
+                      json={"filters": {"ai": "dogs", "date_from": "2020-01-01"}}).json()["ids"]
+    for i in ids:
+        assert st.source._subjects[i] == "dog"
+        assert st.library.items[i].taken.year >= 2020
+
+
+def test_real_account_needs_key(tmp_path, monkeypatch):
+    app = create_app(token=TOKEN, home=tmp_path)
+    client = TestClient(app)
+    client.post("/api/demo", headers=H)
+    st = app.state.app_state
+    st.source.is_demo = False  # pretend it's a real account
+    st.keys.get = lambda: None
+    r = client.post("/api/ai/analyze", headers=H, json={"filters": {}})
+    assert r.status_code == 400 and "API key" in r.json()["detail"]
+    r = client.post("/api/ai/key", headers=H, json={"key": "not-a-key"})
+    assert r.status_code == 400
+
+
+def test_claude_tagger_request_shape(monkeypatch):
+    calls = []
+
+    class FakeMessages:
+        def parse(self, **kw):
+            calls.append(kw)
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                parsed_output=ai_mod.BatchTags(images=[
+                    ai_mod.ImageTags(image=2, caption="A funny cat meme", tags=["Meme", "cat"]),
+                    ai_mod.ImageTags(image=1, caption="A receipt", tags=["receipt"]),
+                ]),
+            )
+
+    class FakeClient:
+        def __init__(self, **kw):
+            self.messages = FakeMessages()
+
+    import anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", FakeClient)
+    tag = ai_mod.claude_tagger("sk-ant-x", "claude-opus-5-5")
+    out = tag([b"\xff\xd8jpeg1", b"\x89PNGpng2"])
+    assert out == [{"caption": "A receipt", "tags": ["receipt"]},
+                   {"caption": "A funny cat meme", "tags": ["cat", "meme"]}]
+    kw = calls[0]
+    assert kw["model"] == "claude-opus-5-5"
+    assert kw["output_format"] is ai_mod.BatchTags
+    imgs = [b for b in kw["messages"][0]["content"] if b["type"] == "image"]
+    assert [i["source"]["media_type"] for i in imgs] == ["image/jpeg", "image/png"]
+
+
+def test_claude_refusal_marks_not_analyzed(monkeypatch):
+    class FakeClient:
+        def __init__(self, **kw):
+            self.messages = SimpleNamespace(
+                parse=lambda **k: SimpleNamespace(stop_reason="refusal", parsed_output=None))
+
+    import anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", FakeClient)
+    out = ai_mod.claude_tagger("k", "claude-haiku-5-5")([b"a", b"b"])
+    assert all(o["tags"] == ["not-analyzed"] for o in out)
+
+
+def test_singular():
+    assert ai_mod.singular("memes") == "meme"
+    assert ai_mod.singular("puppies") == "puppy"
+    assert ai_mod.singular("glass") == "glass"
+    assert ai_mod.singular("dogs") == "dog"

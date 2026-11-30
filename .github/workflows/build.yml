@@ -3,8 +3,12 @@ name: Test and build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   test:
@@ -17,29 +21,92 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
 
-  build:
+  mac:
     needs: test
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            name: iCloudPhotoCleaner-mac
-          - os: windows-latest
-            name: iCloudPhotoCleaner-windows
-    runs-on: ${{ matrix.os }}
+          - runner: macos-latest       # Apple Silicon (M1 and newer)
+            arch: apple-silicon
+          - runner: macos-15-intel     # Intel Macs
+            arch: intel
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.arch == 'intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
+      - name: Make icon
+        run: |
+          python packaging/make_icon.py icon.png
+          mkdir icon.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s icon.png --out icon.iconset/icon_${s}x${s}.png >/dev/null
+            sips -z $((s*2)) $((s*2)) icon.png --out icon.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns icon.iconset -o icon.icns
       - name: Build app
         run: >
-          pyinstaller --noconfirm --onefile --name iCloudPhotoCleaner
-          --add-data "photocleaner/static${{ runner.os == 'Windows' && ';' || ':' }}photocleaner/static"
+          pyinstaller --noconfirm --windowed
+          --name "iCloud Photo Cleaner"
+          --icon icon.icns
+          --osx-bundle-identifier io.github.theskelly.icloudphotocleaner
+          --add-data "photocleaner/static:photocleaner/static"
           --collect-all pyicloud
+          --collect-submodules webview
+          run.py
+      - name: Smoke test the built app
+        run: |
+          "dist/iCloud Photo Cleaner.app/Contents/MacOS/iCloud Photo Cleaner" --no-browser --port 8765 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8765/ >/dev/null && echo "app is up" && break; sleep 1; done
+          curl -sf http://127.0.0.1:8765/ >/dev/null
+          kill %1
+      - name: Make DMG installer
+        run: |
+          mkdir dmg
+          cp -R "dist/iCloud Photo Cleaner.app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "iCloud Photo Cleaner" -srcfolder dmg -ov -format UDZO \
+            "iCloud-Photo-Cleaner-mac-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: "*.dmg"
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: "*.dmg"
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Make icon
+        run: python -c "import subprocess,sys; subprocess.check_call([sys.executable,'packaging/make_icon.py','icon.png']); from PIL import Image; Image.open('icon.png').save('icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+      - name: Build app
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name "iCloudPhotoCleaner"
+          --icon icon.ico
+          --add-data "photocleaner/static;photocleaner/static"
+          --collect-all pyicloud
+          --collect-submodules webview
           run.py
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: dist/*
+          name: windows
+          path: dist/*.exe
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.exe

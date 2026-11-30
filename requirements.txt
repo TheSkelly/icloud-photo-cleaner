@@ -1,3 +1,6 @@
 pyicloud==2026.11.2
 fastapi>=0.115
 uvicorn>=0.30
+anthropic>=2.0
+keyring>=25
+pywebview>=5.0; sys_platform == "darwin" or sys_platform == "win32"

@@ -174,6 +174,28 @@ class ICloudSource:
             raise SourceError(f"Album not found: {name}")
         return {p.id for p in album.photos}
 
+    def create_album(self, name: str) -> str:
+        if self.api.photos.albums.find(name) is not None:
+            return name
+        album = self.api.photos.create_album(name)
+        if album is None:
+            raise SourceError(f"iCloud didn't create the album {name!r}.")
+        return name
+
+    def add_to_album(self, name: str, item_id: str) -> bool:
+        album = self.api.photos.albums.find(name)
+        if album is None:
+            raise SourceError(f"Album not found: {name}")
+        asset = self._assets.get(item_id)
+        if asset is None:
+            raise SourceError("That item is no longer loaded. Rescan and retry.")
+        return bool(album.add_photo(asset))
+
+    def image_bytes(self, item_id: str) -> bytes | None:
+        """A small JPEG for AI analysis (the thumbnail, or medium size)."""
+        got = self.thumbnail(item_id)
+        return got[0] if got else None
+
     def thumbnail(self, item_id: str) -> tuple[bytes, str] | None:
         asset = self._assets.get(item_id)
         if asset is None:
@@ -206,6 +228,7 @@ class DemoSource:
         self.deleted: set[str] = set()
         self._items: dict[str, PhotoItem] = {}
         self._albums: dict[str, set[str]] = {}
+        self._subjects: dict[str, str] = {}
         self._build()
 
     def login(self, apple_id: str, password: str) -> str:
@@ -243,6 +266,13 @@ class DemoSource:
                 live=(kind == "image" and ext == "HEIC" and self.rng.random() < .5),
             )
             self._items[item.id] = item
+            if kind == "image":
+                self._subjects[item.id] = (
+                    self.rng.choice(["meme", "meme", "screenshot", "text"])
+                    if ext == "PNG" else
+                    self.rng.choice(["people", "dog", "beach", "food",
+                                     "receipt", "sunset", "cat", "city"])
+                )
             if kind == "movie":
                 albums["Videos"].add(item.id)
             if ext == "PNG":
@@ -267,6 +297,8 @@ class DemoSource:
                 width=src.width, height=src.height, kind=src.kind, live=src.live,
             )
             self._items[dup.id] = dup
+            if src.id in self._subjects:
+                self._subjects[dup.id] = self._subjects[src.id]
         self._albums = albums
 
     def iter_items(self) -> Iterator[PhotoItem]:
@@ -282,6 +314,21 @@ class DemoSource:
 
     def album_item_ids(self, name: str) -> set[str]:
         return set(self._albums.get(name, set()))
+
+    def create_album(self, name: str) -> str:
+        self._albums.setdefault(name, set())
+        return name
+
+    def add_to_album(self, name: str, item_id: str) -> bool:
+        if name not in self._albums:
+            raise SourceError(f"Album not found: {name}")
+        self._albums[name].add(item_id)
+        return True
+
+    def image_bytes(self, item_id: str) -> bytes | None:
+        # Demo "pictures" carry their hidden subject so the fake AI can tag them.
+        tag = self._subjects.get(item_id)
+        return f"tag:{tag}".encode() if tag else None
 
     def thumbnail(self, item_id: str) -> tuple[bytes, str] | None:
         item = self._items.get(item_id)

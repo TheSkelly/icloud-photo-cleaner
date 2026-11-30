@@ -1,0 +1,289 @@
+"""AI search: Claude looks at thumbnails once, tags them, and searches run on
+those saved tags.
+
+Only small thumbnails are sent, and only when you start "Analyze photos".
+Results are cached on disk so each photo is analyzed once.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from pydantic import BaseModel
+
+from .library import Library
+
+MODELS = {
+    # id: (label, input $/1M tokens, output $/1M tokens)
+    "claude-opus-5-5": ("Claude Opus 5.5 (most accurate)", 4.00, 20.00),
+    "claude-sonnet-5-5": ("Claude Sonnet 5.5 (balanced)", 2.00, 10.00),
+    "claude-haiku-5-5": ("Claude Haiku 5.5 (cheapest)", 0.10, 0.50),
+}
+DEFAULT_MODEL = "claude-opus-5-5"
+BATCH = 12  # thumbnails per request
+EST_IN_TOKENS_PER_PHOTO = 260  # thumbnail + share of the prompt
+EST_OUT_TOKENS_PER_PHOTO = 45
+KEYRING_SERVICE = "icloud-photo-cleaner"
+
+TAGS = [
+    "meme", "screenshot", "text", "document", "receipt", "whiteboard",
+    "selfie", "people", "group", "baby", "pet", "dog", "cat", "food", "drink",
+    "landscape", "beach", "mountain", "city", "building", "car", "sky",
+    "sunset", "nature", "flowers", "art", "drawing", "map", "chart",
+    "qr-code", "duplicate-looking", "blurry", "dark", "accidental",
+    "nsfw", "id-card", "ticket", "event", "sports", "holiday", "sign",
+]
+
+PROMPT = f"""You are helping someone tidy up their personal photo library.
+You'll get {{n}} small thumbnails, labelled Image 1 to Image {{n}}.
+
+For each image return:
+- caption: under 15 words, plain description of what it shows
+- tags: every tag from this list that clearly applies: {", ".join(TAGS)}.
+  Use "meme" for internet memes, reaction images, joke images with captions,
+  or screenshots of funny posts. Use "accidental" for pocket shots, floor or
+  ceiling shots and similar mistakes. Use "blurry" for badly out of focus
+  shots. You may add up to 3 extra short lowercase tags of your own.
+
+Return one entry per image, in order, with its image number."""
+
+
+class ImageTags(BaseModel):
+    image: int
+    caption: str
+    tags: list[str]
+
+
+class BatchTags(BaseModel):
+    images: list[ImageTags]
+
+
+def singular(word: str) -> str:
+    w = word.lower().strip()
+    for suf, rep in (("ies", "y"), ("ses", "s"), ("es", "e"), ("s", "")):
+        if len(w) > 3 and w.endswith(suf) and not w.endswith("ss"):
+            return w[: -len(suf)] + rep
+    return w
+
+
+def _words(text: str) -> list[str]:
+    return [singular(w) for w in re.findall(r"[a-z0-9][a-z0-9-]*", text.lower())]
+
+
+class KeyStore:
+    """Keeps the Anthropic API key in the OS keychain (Keychain on Mac,
+    Credential Manager on Windows). Falls back to memory only."""
+
+    def __init__(self) -> None:
+        self._mem: str | None = None
+
+    def get(self) -> str | None:
+        if self._mem:
+            return self._mem
+        try:
+            import keyring
+            return keyring.get_password(KEYRING_SERVICE, "anthropic_api_key")
+        except Exception:  # noqa: BLE001
+            return None
+
+    def set(self, key: str | None) -> bool:
+        self._mem = key or None
+        try:
+            import keyring
+            if key:
+                keyring.set_password(KEYRING_SERVICE, "anthropic_api_key", key)
+            else:
+                keyring.delete_password(KEYRING_SERVICE, "anthropic_api_key")
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def claude_tagger(api_key: str, model: str) -> Callable[[list[bytes]], list[dict]]:
+    """Returns a function: list of JPEG bytes -> list of {caption, tags}."""
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=api_key, max_retries=4)
+
+    def tag(images: list[bytes]) -> list[dict]:
+        content: list[dict[str, Any]] = []
+        for n, data in enumerate(images, 1):
+            content.append({"type": "text", "text": f"Image {n}:"})
+            content.append({
+                "type": "image",
+                "source": {"type": "base64", "media_type": _mime(data),
+                           "data": base64.standard_b64encode(data).decode()},
+            })
+        content.append({"type": "text", "text": PROMPT.format(n=len(images))})
+        response = client.messages.parse(
+            model=model,
+            max_tokens=4000,
+            output_config={"effort": "low"},
+            messages=[{"role": "user", "content": content}],
+            output_format=BatchTags,
+        )
+        if response.stop_reason == "refusal" or response.parsed_output is None:
+            return [{"caption": "", "tags": ["not-analyzed"]} for _ in images]
+        out = [{"caption": "", "tags": ["not-analyzed"]} for _ in images]
+        for it in response.parsed_output.images:
+            if 1 <= it.image <= len(images):
+                out[it.image - 1] = {
+                    "caption": it.caption.strip(),
+                    "tags": sorted({t.strip().lower() for t in it.tags if t.strip()}),
+                }
+        return out
+
+    return tag
+
+
+def _mime(data: bytes) -> str:
+    if data[:8].startswith(b"\x89PNG"):
+        return "image/png"
+    if data[:4] == b"RIFF":
+        return "image/webp"
+    if data[:3] == b"GIF":
+        return "image/gif"
+    return "image/jpeg"
+
+
+class AIIndex:
+    def __init__(self, library: Library, path: Path) -> None:
+        self.library = library
+        self.path = path
+        self.tags: dict[str, dict] = {}
+        self.job: dict[str, Any] | None = None
+        self._cancel = threading.Event()
+        self._lock = threading.Lock()
+        self._load()
+
+    # ---- persistence ---------------------------------------------------
+    def _load(self) -> None:
+        try:
+            self.tags = json.loads(self.path.read_text("utf-8"))
+        except Exception:  # noqa: BLE001
+            self.tags = {}
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.tags), "utf-8")
+        tmp.replace(self.path)
+
+    # ---- cost ----------------------------------------------------------
+    def pending(self, ids: list[str]) -> list[str]:
+        return [i for i in ids if i not in self.tags
+                and i in self.library.items and self.library.items[i].kind == "image"]
+
+    @staticmethod
+    def estimate(count: int, model: str) -> float:
+        _, cin, cout = MODELS[model]
+        return count * (EST_IN_TOKENS_PER_PHOTO * cin + EST_OUT_TOKENS_PER_PHOTO * cout) / 1e6
+
+    # ---- analysis ------------------------------------------------------
+    def start(self, ids: list[str], tagger: Callable[[list[bytes]], list[dict]],
+              model: str) -> dict[str, Any]:
+        with self._lock:
+            if self.job and self.job["state"] == "running":
+                raise RuntimeError("Analysis is already running.")
+            todo = self.pending(ids)
+            self._cancel.clear()
+            self.job = {"state": "running", "total": len(todo), "done": 0,
+                        "failed": 0, "error": None, "model": model}
+        threading.Thread(target=self._run, args=(todo, tagger), daemon=True).start()
+        return dict(self.job)
+
+    def _run(self, todo: list[str], tagger) -> None:
+        job = self.job
+        assert job is not None
+        try:
+            for start in range(0, len(todo), BATCH):
+                if self._cancel.is_set():
+                    job["state"] = "cancelled"
+                    self._save()
+                    return
+                chunk = todo[start: start + BATCH]
+                pairs = []
+                for item_id in chunk:
+                    try:
+                        data = self.library.source.image_bytes(item_id)
+                    except Exception:  # noqa: BLE001
+                        data = None
+                    if data:
+                        pairs.append((item_id, data))
+                    else:
+                        job["failed"] += 1
+                if pairs:
+                    results = tagger([d for _, d in pairs])
+                    for (item_id, _), res in zip(pairs, results):
+                        self.tags[item_id] = res
+                job["done"] += len(chunk)
+                if start // BATCH % 5 == 4:
+                    self._save()
+            self._save()
+            job["state"] = "done"
+        except Exception as exc:  # noqa: BLE001
+            self._save()
+            job["state"] = "error"
+            job["error"] = _friendly(exc)
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def status(self) -> dict[str, Any]:
+        analyzed = sum(1 for i in self.library.items if i in self.tags)
+        images = sum(1 for i in self.library.items.values() if i.kind == "image")
+        return {"job": dict(self.job) if self.job else None,
+                "analyzed": analyzed, "images": images}
+
+    # ---- search --------------------------------------------------------
+    def match(self, query: str) -> dict[str, float]:
+        """Ids whose tags or caption match the query, with a score."""
+        terms = _words(query)
+        if not terms:
+            return {}
+        hits: dict[str, float] = {}
+        for item_id, t in self.tags.items():
+            tagset = {singular(x) for x in t.get("tags", [])}
+            tagwords = {w for x in tagset for w in _words(x)}
+            cap = set(_words(t.get("caption", "")))
+            score = 0.0
+            for term in terms:
+                if term in tagset or term in tagwords:
+                    score += 2
+                elif term in cap:
+                    score += 1
+                else:
+                    score = 0
+                    break
+            if score:
+                hits[item_id] = score
+        return hits
+
+
+def _friendly(exc: Exception) -> str:
+    name = exc.__class__.__name__
+    if name == "AuthenticationError":
+        return "Anthropic rejected the API key. Check it in AI settings."
+    if name == "PermissionDeniedError":
+        return "This API key can't use that model."
+    if name == "RateLimitError":
+        return "Anthropic rate limit reached. Try again in a few minutes."
+    if name == "APIConnectionError":
+        return "Couldn't reach Anthropic. Check your internet connection."
+    return str(exc) or name
+
+
+def demo_tagger(images: list[bytes]) -> list[dict]:
+    """Stand-in for Claude used by the demo library and tests."""
+    out = []
+    for data in images:
+        tag = data.decode().split(":", 1)[1]
+        out.append({"caption": f"A {tag} picture", "tags": [tag]})
+    time.sleep(0.01)
+    return out

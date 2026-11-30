@@ -96,18 +96,27 @@ async function afterSignIn() {
   const st = await refreshState();
   if (!st || !st.signed_in) return;
   S.lastLoaded = -1;
+  await loadAlbums();
+  refreshAI();
+  poll();
+}
+
+let ALBUMS = [];
+async function loadAlbums() {
   try {
     const { albums } = await api("/api/albums");
+    ALBUMS = albums;
+    const cur = $("album").value;
     $("album").innerHTML = '<option value="">Whole library</option>' +
       albums.map((a) => `<option>${escapeHtml(a)}</option>`).join("");
+    $("album").value = cur;
   } catch (e) { console.warn(e); }
-  poll();
 }
 
 function escapeHtml(s) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 // ---------- filters ----------
-const FIELDS = ["album", "date_from", "date_to", "min_mb", "max_mb", "ext", "text"];
+const FIELDS = ["ai", "album", "date_from", "date_to", "min_mb", "max_mb", "ext", "text"];
 function readFilters() {
   const f = { kind: document.querySelector("#kind .on").dataset.v };
   FIELDS.forEach((k) => { const v = $(k).value; if (v) f[k] = v; });
@@ -164,9 +173,10 @@ function tile(it) {
   if (it.dup_count) tags.push(`×${it.dup_count}`);
   el.innerHTML = `<img loading="lazy" alt="" src="/api/thumb/${encodeURIComponent(it.id)}?t=${TOKEN}">
     <div class="tags">${tags.map((t) => `<span>${t}</span>`).join("")}</div>
+    ${it.caption ? `<div class="cap">${escapeHtml(it.caption)}</div>` : ""}
     <div class="tick"></div>
     <div class="meta"><span>${fmtDate(it.taken)}</span><span>${fmtSize(it.size)}</span></div>`;
-  el.title = `${it.filename}\n${new Date(it.taken).toLocaleString()}\n${it.width || "?"}×${it.height || "?"}, ${fmtSize(it.size)}`;
+  el.title = (it.caption ? it.caption + "\n" : "") + `${it.filename}\n${new Date(it.taken).toLocaleString()}\n${it.width || "?"}×${it.height || "?"}, ${fmtSize(it.size)}`;
   el.onclick = (e) => toggle(it.id, e.shiftKey);
   return el;
 }
@@ -192,6 +202,7 @@ function updateSel() {
   const n = S.selected.size;
   $("sel-count").textContent = n ? `${n.toLocaleString()} selected` : "";
   $("delete-btn").disabled = n === 0;
+  $("album-btn").disabled = n === 0;
 }
 
 window.addEventListener("scroll", () => {
@@ -278,6 +289,104 @@ $("safe-cancel").onclick = () => $("dlg-safe").close();
 $("safe-go").onclick = async () => {
   try { await api("/api/safe-mode", { body: { enabled: false, confirm: $("safe-input").value } }); $("dlg-safe").close(); refreshState(); }
   catch (e) { err($("safe-error"), e.message); }
+};
+
+// ---------- albums ----------
+const NEW_ALBUM = "__new__";
+const SMART = ["Favorites", "Screenshots", "Videos", "Live", "Panoramas", "Bursts", "Slo-mo", "Time-lapse"];
+$("album-btn").onclick = () => {
+  $("alb-count").textContent = `${S.selected.size.toLocaleString()} item${S.selected.size === 1 ? "" : "s"}`;
+  const mine = ALBUMS.filter((a) => !SMART.includes(a));
+  $("alb-select").innerHTML = `<option value="${NEW_ALBUM}">+ New album…</option>` +
+    mine.map((a) => `<option>${escapeHtml(a)}</option>`).join("");
+  $("alb-select").value = mine.length ? mine[0] : NEW_ALBUM;
+  $("alb-new-wrap").hidden = $("alb-select").value !== NEW_ALBUM;
+  $("alb-new").value = ""; $("alb-msg").textContent = ""; err($("alb-error"));
+  $("alb-go").disabled = false; $("alb-go").hidden = false;
+  $("dlg-album").showModal();
+};
+$("alb-select").onchange = () => { $("alb-new-wrap").hidden = $("alb-select").value !== NEW_ALBUM; };
+$("alb-cancel").onclick = () => $("dlg-album").close();
+$("alb-go").onclick = async () => {
+  err($("alb-error"));
+  try {
+    let name = $("alb-select").value;
+    if (name === NEW_ALBUM) {
+      name = $("alb-new").value.trim();
+      if (!name) return err($("alb-error"), "Give the new album a name.");
+      await api("/api/albums/create", { body: { name } });
+      await loadAlbums();
+    }
+    $("alb-go").disabled = true;
+    await api("/api/albums/add", { body: { album: name, ids: [...S.selected] } });
+    tickAlbum();
+  } catch (e) { err($("alb-error"), e.message); $("alb-go").disabled = false; }
+};
+async function tickAlbum() {
+  const { job } = await api("/api/albums/job");
+  if (!job) return;
+  $("alb-msg").textContent = `Adding to “${job.album}”: ${job.done.toLocaleString()} of ${job.total.toLocaleString()}` + (job.failed ? `, ${job.failed} failed` : "");
+  if (job.state === "running") return setTimeout(tickAlbum, 600);
+  if (job.state === "done") {
+    $("alb-msg").textContent = `Done. ${(job.done - job.failed).toLocaleString()} item(s) are in “${job.album}”.` + (job.failed ? ` ${job.failed} couldn't be added.` : "");
+    $("alb-go").hidden = true;
+    if ($("album").value === job.album) reload(true);
+  } else err($("alb-error"), job.error || "Something went wrong.");
+}
+
+// ---------- AI search ----------
+let AI = null;
+async function refreshAI() {
+  try { AI = await api("/api/ai"); } catch { return; }
+  const j = AI.job;
+  const running = j && j.state === "running";
+  $("ai-status").textContent = running
+    ? `Analyzing… ${j.done.toLocaleString()} of ${j.total.toLocaleString()}`
+    : (j && j.state === "error") ? `Analysis stopped: ${j.error}`
+    : AI.analyzed ? `${AI.analyzed.toLocaleString()} of ${AI.images.toLocaleString()} photos analyzed`
+    : "Photos need analyzing once before AI search works.";
+  $("ai-stop").hidden = !running; $("ai-open").hidden = running;
+  if (running) setTimeout(async () => { await refreshAI(); if (S.filters.ai) reload(true); }, 1500);
+  else if (j && j.state === "done" && S.filters.ai && !refreshAI.reloaded) { refreshAI.reloaded = true; reload(true); }
+}
+$("ai-stop").onclick = async () => { await api("/api/ai/cancel", { body: {} }); refreshAI(); };
+$("ai-open").onclick = async () => {
+  await refreshAI();
+  $("ai-key-wrap").hidden = AI.has_key || AI.demo;
+  $("ai-key-ok").hidden = !AI.has_key || AI.demo;
+  $("ai-model").innerHTML = AI.models.map((m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`).join("");
+  $("ai-model").value = AI.model; $("ai-model").disabled = AI.demo;
+  $("ai-key").value = ""; err($("ai-error"));
+  await estimate();
+  $("dlg-ai").showModal();
+};
+async function estimate() {
+  const { ai, ...filters } = S.filters;
+  const e = await api("/api/ai/estimate", { body: { filters } });
+  $("ai-est").innerHTML = AI.demo
+    ? `${e.count.toLocaleString()} demo photos to analyze. The demo uses a fake AI, so it's free.`
+    : e.count
+      ? `<b>${e.count.toLocaleString()}</b> photos not analyzed yet (matching your current filters). Estimated cost with ${escapeHtml(e.label)}: <b>about $${e.cost.toFixed(2)}</b>, billed to your Anthropic account.`
+      : "Every photo matching your current filters is already analyzed.";
+  $("ai-go").disabled = e.count === 0;
+}
+$("ai-model").onchange = async () => { await api("/api/ai/model", { body: { model: $("ai-model").value } }); AI.model = $("ai-model").value; estimate(); };
+$("ai-key-clear").onclick = async () => { await api("/api/ai/key", { body: { key: "" } }); AI.has_key = false; $("ai-key-wrap").hidden = false; $("ai-key-ok").hidden = true; };
+$("ai-cancel").onclick = () => $("dlg-ai").close();
+$("ai-go").onclick = async () => {
+  err($("ai-error"));
+  try {
+    const key = $("ai-key").value.trim();
+    if (!AI.has_key && !AI.demo) {
+      if (!key) return err($("ai-error"), "Paste your Anthropic API key first.");
+      await api("/api/ai/key", { body: { key } });
+    }
+    const { ai, ...filters } = S.filters;
+    await api("/api/ai/analyze", { body: { filters } });
+    $("dlg-ai").close();
+    refreshAI.reloaded = false;
+    refreshAI();
+  } catch (e) { err($("ai-error"), e.message); }
 };
 
 // ---------- start ----------

@@ -31,6 +31,7 @@ class Filters:
     ext: str | None = None
     text: str | None = None
     duplicates_only: bool = False
+    ai: str | None = None  # words to match against AI tags, e.g. "memes"
 
     @classmethod
     def from_query(cls, q: dict[str, Any]) -> "Filters":
@@ -49,6 +50,7 @@ class Filters:
             text=(q.get("text") or "").lower() or None,
             duplicates_only=str(q.get("duplicates_only", "")).lower()
             in ("1", "true", "yes"),
+            ai=(q.get("ai") or "").strip() or None,
         )
 
 
@@ -74,6 +76,7 @@ class Library:
         self._album_cache: dict[str, set[str]] = {}
         self._lock = threading.RLock()
         self._dup_groups: dict[str, list[str]] | None = None
+        self.ai: Any = None  # AIIndex, attached by the server
 
     # ---- scanning ------------------------------------------------------
     def start_scan(self) -> None:
@@ -174,6 +177,9 @@ class Library:
         if f.duplicates_only:
             dups = self.duplicate_groups()
             items = [i for i in items if i.id in dups]
+        if f.ai:
+            hits = self.ai.match(f.ai) if self.ai else {}
+            items = [i for i in items if i.id in hits]
         return list(items)
 
     def query(self, f: Filters, sort: str, offset: int, limit: int) -> dict[str, Any]:
@@ -189,6 +195,10 @@ class Library:
         for i in items[offset: offset + limit]:
             d = i.as_dict()
             d["dup_count"] = len(dups.get(i.id, ())) or None
+            if self.ai and i.id in self.ai.tags:
+                t = self.ai.tags[i.id]
+                d["caption"] = t.get("caption")
+                d["tags"] = t.get("tags")
             page.append(d)
         return {
             "total": len(items),

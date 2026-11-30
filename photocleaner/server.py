@@ -12,6 +12,9 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+import threading
+
+from .ai import DEFAULT_MODEL, MODELS, AIIndex, KeyStore, claude_tagger, demo_tagger
 from .deleter import Deleter, DeleteError
 from .library import Filters, Library
 from .sources import DemoSource, ICloudSource, SourceError, thumb_cache_key
@@ -36,19 +39,28 @@ class AppState:
         self.needs_2fa = False
         self.signed_in = False
         self.apple_id: str | None = None
+        self.ai: AIIndex | None = None
+        self.album_job: dict[str, Any] | None = None
 
-    def attach(self, source: Any) -> None:
+    def attach(self, source: Any, account: str) -> None:
         self.source = source
         self.library = Library(source)
         self.deleter = Deleter(self.library, self.home / "logs")
+        key = hashlib.sha1(account.encode()).hexdigest()[:12]
+        self.ai = AIIndex(self.library, self.home / "ai" / f"{key}.json")
+        self.library.ai = self.ai
 
     def reset(self) -> None:
+        keys, model = self.keys, self.model
         self.__init__(self.home)
+        self.keys, self.model = keys, model
 
 
 def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     token = token or secrets.token_urlsafe(24)
     st = AppState(home or data_dir())
+    st.keys = KeyStore()
+    st.model = DEFAULT_MODEL
     app = FastAPI(title="iCloud Photo Cleaner", docs_url=None, redoc_url=None)
     app.state.token = token
     app.state.app_state = st
@@ -106,7 +118,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     @app.post("/api/demo")
     def demo():
         st.reset()
-        st.attach(DemoSource())
+        st.attach(DemoSource(), "demo")
         st.signed_in = True
         st.apple_id = "demo library"
         st.library.start_scan()
@@ -121,7 +133,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         st.reset()
         src = ICloudSource(st.home / "session")
         result = src.login(apple_id, password)
-        st.attach(src)
+        st.attach(src, apple_id.lower())
         st.apple_id = apple_id
         st.needs_2fa = result == "2fa"
         st.signed_in = result == "ok"
@@ -218,5 +230,116 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     def delete_cancel():
         dele().cancel()
         return state()
+
+    # ---- albums --------------------------------------------------------
+    @app.post("/api/albums/create")
+    def album_create(body: dict = Body(...)):
+        lib()
+        name = (body.get("name") or "").strip()
+        if not name or len(name) > 100:
+            raise HTTPException(400, "Give the album a name (up to 100 characters).")
+        st.source.create_album(name)
+        st.library._album_cache.pop(name, None)
+        return {"albums": st.source.album_names(), "created": name}
+
+    @app.post("/api/albums/add")
+    def album_add(body: dict = Body(...)):
+        library = lib()
+        name = (body.get("album") or "").strip()
+        ids = [str(i) for i in (body.get("ids") or []) if str(i) in library.items]
+        if not name or not ids:
+            raise HTTPException(400, "Pick an album and some photos.")
+        if st.album_job and st.album_job["state"] == "running":
+            raise HTTPException(400, "Already adding photos to an album.")
+        job = {"state": "running", "album": name, "total": len(ids), "done": 0,
+               "failed": 0, "error": None}
+        st.album_job = job
+
+        def run():
+            try:
+                existing = library.album_ids(name) if name in st.source.album_names() else set()
+                for item_id in ids:
+                    if item_id not in existing:
+                        try:
+                            if not st.source.add_to_album(name, item_id):
+                                job["failed"] += 1
+                        except Exception:  # noqa: BLE001
+                            job["failed"] += 1
+                    job["done"] += 1
+                library._album_cache.pop(name, None)
+                job["state"] = "done"
+            except Exception as exc:  # noqa: BLE001
+                job["state"] = "error"
+                job["error"] = str(exc)
+
+        threading.Thread(target=run, daemon=True).start()
+        return job
+
+    @app.get("/api/albums/job")
+    def album_job():
+        return {"job": st.album_job}
+
+    # ---- AI search -----------------------------------------------------
+    def ai_state():
+        lib()
+        return {
+            "has_key": st.source.is_demo or bool(st.keys.get()),
+            "demo": st.source.is_demo,
+            "model": st.model,
+            "models": [{"id": k, "label": v[0]} for k, v in MODELS.items()],
+            **st.ai.status(),
+        }
+
+    @app.get("/api/ai")
+    def ai_get():
+        return ai_state()
+
+    @app.post("/api/ai/key")
+    def ai_key(body: dict = Body(...)):
+        key = (body.get("key") or "").strip()
+        if key and not key.startswith("sk-ant-"):
+            raise HTTPException(400, "That doesn't look like an Anthropic API key (it starts with sk-ant-).")
+        st.keys.set(key or None)
+        return ai_state()
+
+    @app.post("/api/ai/model")
+    def ai_model(body: dict = Body(...)):
+        model = body.get("model")
+        if model not in MODELS:
+            raise HTTPException(400, "Unknown model")
+        st.model = model
+        return ai_state()
+
+    @app.post("/api/ai/estimate")
+    def ai_estimate(body: dict = Body(...)):
+        library = lib()
+        f = Filters.from_query({**(body.get("filters") or {}), "ai": ""})
+        todo = st.ai.pending(library.ids_matching(f))
+        return {"count": len(todo), "cost": round(st.ai.estimate(len(todo), st.model), 2),
+                "model": st.model, "label": MODELS[st.model][0]}
+
+    @app.post("/api/ai/analyze")
+    def ai_analyze(body: dict = Body(...)):
+        library = lib()
+        f = Filters.from_query({**(body.get("filters") or {}), "ai": ""})
+        ids = library.ids_matching(f)
+        if st.source.is_demo:
+            tagger = demo_tagger
+        else:
+            key = st.keys.get()
+            if not key:
+                raise HTTPException(400, "Add your Anthropic API key first.")
+            tagger = claude_tagger(key, st.model)
+        try:
+            st.ai.start(ids, tagger, st.model)
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return ai_state()
+
+    @app.post("/api/ai/cancel")
+    def ai_cancel():
+        lib()
+        st.ai.cancel()
+        return ai_state()
 
     return app
