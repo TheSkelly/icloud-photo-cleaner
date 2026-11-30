@@ -183,6 +183,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     if home is None:  # real launch, not tests
         cleanup_previous()
         threading.Thread(target=updater.check, daemon=True).start()
+        threading.Thread(target=updater.check_every, args=(3 * 3600,), daemon=True).start()
     app.state.app_state = st
 
     @app.middleware("http")
@@ -406,6 +407,10 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     @app.get("/api/update")
     def update_state():
         return updater.state
+
+    @app.post("/api/update/check")
+    def update_check():
+        return updater.check_now()
 
     @app.post("/api/update/install")
     def update_install():

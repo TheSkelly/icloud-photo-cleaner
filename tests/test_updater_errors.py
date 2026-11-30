@@ -47,3 +47,33 @@ def test_error_messages():
     assert "reach Apple" in explain_icloud_error(PyiCloudConnectionException("Request failed"))
     msg = explain_icloud_error(KeyError("salt"))
     assert "unexpected" in msg and "KeyError" in msg
+
+
+def test_check_now_reports_newer_and_offline(monkeypatch):
+    u = up.Updater()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return {"tag_name": "v99.0.0", "html_url": "https://github.com/x", "assets": []}
+
+    s = u.check_now(fetch)
+    assert s["available"] and s["latest"] == "99.0.0" and s["checked_at"] and not s["check_error"]
+    u.check_now(fetch)  # a second click right away shares the first answer
+    assert len(calls) == 1
+
+    def offline(url):
+        raise OSError("no network")
+
+    u2 = up.Updater()
+    s2 = u2.check_now(offline)
+    assert s2["check_error"] and not s2["available"]
+
+
+def test_check_endpoint(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from photocleaner.server import create_app
+    monkeypatch.setattr(up, "_fetch_json", lambda url: {"tag_name": "v0.0.1", "assets": []})
+    client = TestClient(create_app(token="t", home=tmp_path))
+    r = client.post("/api/update/check", headers={"X-App-Token": "t"}).json()
+    assert r["available"] is False and r["latest"] == "0.0.1"

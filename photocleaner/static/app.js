@@ -731,6 +731,7 @@ async function checkUpdate(tries = 0) {
   }
   if (!u.latest && tries < 5) return setTimeout(() => checkUpdate(tries + 1), 3000);
   if (!u.available) return;
+  S.updLatest = u.latest;
   $("update-banner").hidden = false;
   if (u.status === "downloading") $("upd-text").textContent = `Downloading version ${u.latest}… ${u.progress}%`;
   else if (u.status === "installing") $("upd-text").textContent = "Installing the update…";
@@ -749,7 +750,24 @@ $("upd-go").onclick = async () => {
   await api("/api/update/install", { body: {} });
   checkUpdate();
 };
-$("upd-later").onclick = () => { $("update-banner").hidden = true; };
+$("upd-later").onclick = () => { $("update-banner").hidden = true; S.updLater = S.updLatest; };
+$("upd-check").onclick = async () => {
+  const b = $("upd-check"); b.disabled = true; b.textContent = "Checking…";
+  try {
+    const u = await api("/api/update/check", { body: {} });
+    if (u.check_error) alertBox(u.check_error);
+    else if (u.available) { S.updLater = null; checkUpdate(); }
+    else alertBox(`You're up to date (version ${u.current}).`);
+  } catch (e) { alertBox(e.message); }
+  b.disabled = false; b.textContent = "Check for update";
+};
+// The app also checks by itself every few hours; show the banner if it found one.
+setInterval(async () => {
+  try {
+    const u = await api("/api/update");
+    if (u.available && u.status === "idle" && S.updLater !== u.latest && $("update-banner").hidden) checkUpdate();
+  } catch { /* offline */ }
+}, 10 * 60 * 1000);
 
 // ---------- start ----------
 if (!TOKEN) {

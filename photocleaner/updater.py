@@ -71,18 +71,23 @@ class Updater:
             "current": __version__, "latest": None, "available": False,
             "can_install": can_self_update(), "status": "idle",
             "progress": 0, "error": None, "url": None,
-            "from_dmg": running_from_dmg(),
+            "from_dmg": running_from_dmg(), "checked_at": None, "check_error": None,
         }
         self._asset_url: str | None = None
         self._lock = threading.Lock()
+        self._check_lock = threading.Lock()
 
     # ---- check ---------------------------------------------------------
     def check(self, fetch=None) -> dict[str, Any]:
+        import time
         try:
             release = (fetch or _fetch_json)(API)
         except Exception as exc:  # noqa: BLE001 - offline is fine
             LOG.info("Update check failed: %s", exc)
+            self.state["check_error"] = "Couldn't reach GitHub. Check your internet connection and try again."
             return self.state
+        self.state["checked_at"] = time.time()
+        self.state["check_error"] = None
         tag = release.get("tag_name") or ""
         self.state["latest"] = tag.lstrip("v")
         self.state["url"] = release.get("html_url")
@@ -94,6 +99,25 @@ class Updater:
         self.state["available"] = bool(newer)
         self.state["can_install"] = can_self_update() and bool(self._asset_url)
         return self.state
+
+    def check_now(self, fetch=None, min_gap: float = 5.0) -> dict[str, Any]:
+        """A check the person asked for. Clicks in quick succession share one
+        request, so GitHub's rate limit isn't used up."""
+        import time
+        with self._check_lock:
+            last = self.state.get("checked_at") or 0
+            if time.time() - last >= min_gap or self.state.get("check_error"):
+                self.check(fetch)
+        return self.state
+
+    def check_every(self, seconds: float) -> None:
+        """Keep checking in the background while the app stays open."""
+        import time
+        while True:
+            time.sleep(seconds)
+            if self.state["status"] == "idle":
+                with self._check_lock:
+                    self.check()
 
     # ---- install -------------------------------------------------------
     def install(self) -> dict[str, Any]:

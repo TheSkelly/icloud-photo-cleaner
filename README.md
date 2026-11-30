@@ -54,7 +54,7 @@ Download from the [Releases page](../../releases/latest):
 
 The app opens in its own window. Close the window to quit.
 
-**Updates:** when a new version is published, the app shows a banner on launch. Click **Update and restart** and it downloads and installs the new version by itself. (Publishing a new version is automatic: bump `__version__` in `photocleaner/__init__.py` and push to `main`; GitHub builds the installers and creates the release.)
+**Updates:** when a new version is published, the app shows a banner (it checks on launch and every few hours while open, or click **Check for update** at the top any time). Click **Update and restart** and it downloads and installs the new version by itself. (Publishing a new version is automatic: bump `__version__` in `photocleaner/__init__.py` and push to `main`; GitHub builds the installers and creates the release.)
 
 ### Option B: run from the source
 Needs Python 3.10 or newer from [python.org](https://www.python.org/downloads/).
