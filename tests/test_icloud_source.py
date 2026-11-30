@@ -1,0 +1,74 @@
+"""Checks the iCloud adapter's wiring with a stand-in for pyicloud.
+
+No network: PyiCloudService is replaced with a fake object.
+"""
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pyicloud
+
+from photocleaner.sources import ICloudSource
+
+
+class FakeAsset:
+    def __init__(self, i):
+        self.id = f"a{i}"
+        self.filename = f"IMG_{i}.HEIC"
+        self.size = 1000 * i
+        self.asset_date = datetime(2024, 1, i + 1, tzinfo=timezone.utc)
+        self.added_date = self.asset_date
+        self.dimensions = (4032, 3024)
+        self.item_type = "image"
+        self.is_live_photo = i % 2 == 0
+        self.deleted = False
+
+    def download(self, version):
+        return b"jpeg" if version == "thumb" else None
+
+    def delete(self):
+        self.deleted = True
+        return True
+
+
+class FakeService:
+    def __init__(self, apple_id, password, cookie_directory=None):
+        assets = [FakeAsset(i) for i in range(3)]
+        album = SimpleNamespace(name="Favorites", photos=assets[:1])
+        self.assets = assets
+        self.requires_2fa = True
+        self.requires_2sa = False
+        self.is_trusted_session = False
+        self.code_requested = False
+        self.photos = SimpleNamespace(
+            all=SimpleNamespace(photos=assets),
+            albums=SimpleNamespace(
+                find=lambda n: album if n == "Favorites" else None,
+            ),
+        )
+
+    def request_2fa_code(self):
+        self.code_requested = True
+        return True
+
+    def validate_2fa_code(self, code):
+        return code == "123456"
+
+    def trust_session(self):
+        self.is_trusted_session = True
+
+
+def test_login_2fa_list_and_delete(monkeypatch, tmp_path):
+    monkeypatch.setattr(pyicloud, "PyiCloudService", FakeService)
+    src = ICloudSource(tmp_path)
+    assert src.login("me@example.com", "pw") == "2fa"
+    assert src.api.code_requested
+    assert not src.verify_2fa("000000")
+    assert src.verify_2fa("123456")
+    items = list(src.iter_items())
+    assert [i.id for i in items] == ["a0", "a1", "a2"]
+    assert items[0].live and not items[1].live
+    assert src.album_item_ids("Favorites") == {"a0"}
+    assert src.thumbnail("a1") == (b"jpeg", "image/jpeg")
+    assert src.delete("a2") is True
+    assert src.api.assets[2].deleted and not src.api.assets[1].deleted

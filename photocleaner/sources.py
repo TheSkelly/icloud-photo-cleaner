@@ -1,0 +1,315 @@
+"""Photo sources: the real iCloud account and a fake demo library for testing.
+
+Every source exposes the same small surface so the rest of the app never
+needs to know whether it is talking to Apple or to the demo data:
+
+    login(apple_id, password) -> "ok" | "2fa"
+    verify_2fa(code) -> bool
+    iter_items() -> yields PhotoItem
+    album_names() -> list[str]
+    album_item_ids(name) -> set[str]
+    thumbnail(item_id) -> (bytes, content_type) | None
+    delete(item_id) -> bool   (moves the item to Recently Deleted)
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+LOG = logging.getLogger(__name__)
+
+# Smart albums offered as quick filters. "Recently Deleted" and "Hidden" are
+# deliberately left out: we never want to show or act on those here.
+SMART_ALBUMS = [
+    "Favorites",
+    "Screenshots",
+    "Videos",
+    "Live",
+    "Panoramas",
+    "Bursts",
+    "Slo-mo",
+    "Time-lapse",
+]
+
+
+@dataclass
+class PhotoItem:
+    id: str
+    filename: str
+    size: int
+    taken: datetime
+    added: datetime
+    width: int | None
+    height: int | None
+    kind: str  # "image" or "movie"
+    live: bool = False
+    raw: Any = field(default=None, repr=False, compare=False)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "filename": self.filename,
+            "size": self.size,
+            "taken": self.taken.isoformat(),
+            "added": self.added.isoformat(),
+            "width": self.width,
+            "height": self.height,
+            "kind": self.kind,
+            "live": self.live,
+            "ext": Path(self.filename).suffix.lower().lstrip("."),
+        }
+
+
+class SourceError(Exception):
+    """A problem the user should see in plain words."""
+
+
+class ICloudSource:
+    """Talks to iCloud Photos through the unofficial web API (pyicloud)."""
+
+    is_demo = False
+
+    def __init__(self, session_dir: Path) -> None:
+        self.session_dir = session_dir
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        self.api: Any = None
+        self._assets: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    # ---- sign in -------------------------------------------------------
+    def login(self, apple_id: str, password: str) -> str:
+        try:
+            from pyicloud import PyiCloudService
+            from pyicloud.exceptions import (
+                PyiCloudFailedLoginException,
+                PyiCloudServiceNotActivatedException,
+            )
+        except ImportError as exc:  # pragma: no cover
+            raise SourceError("pyicloud is not installed") from exc
+
+        try:
+            # The password is only held in memory for this call. pyicloud keeps
+            # a session token in session_dir so you don't need 2FA every time.
+            self.api = PyiCloudService(
+                apple_id, password, cookie_directory=str(self.session_dir)
+            )
+        except PyiCloudFailedLoginException as exc:
+            raise SourceError(
+                "Apple rejected the sign-in. Check your Apple ID and password."
+            ) from exc
+        except PyiCloudServiceNotActivatedException as exc:
+            raise SourceError(
+                "iCloud web access is off for this account. If Advanced Data "
+                "Protection is on, enable 'Access iCloud Data on the Web' on "
+                "your iPhone (Settings > your name > iCloud)."
+            ) from exc
+
+        if self.api.requires_2fa or self.api.requires_2sa:
+            try:
+                self.api.request_2fa_code()
+            except Exception:  # noqa: BLE001 - a code may already be on its way
+                LOG.debug("request_2fa_code failed", exc_info=True)
+            return "2fa"
+        return "ok"
+
+    def verify_2fa(self, code: str) -> bool:
+        if self.api is None:
+            raise SourceError("Sign in first.")
+        ok = bool(self.api.validate_2fa_code(code.strip()))
+        if ok and not self.api.is_trusted_session:
+            try:
+                self.api.trust_session()
+            except Exception:  # noqa: BLE001
+                LOG.debug("trust_session failed", exc_info=True)
+        return ok
+
+    # ---- reading -------------------------------------------------------
+    def iter_items(self) -> Iterator[PhotoItem]:
+        photos = self.api.photos
+        for asset in photos.all.photos:
+            item = self._to_item(asset)
+            with self._lock:
+                self._assets[item.id] = asset
+            yield item
+
+    def count_hint(self) -> int | None:
+        try:
+            return len(self.api.photos.all)
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _to_item(asset: Any) -> PhotoItem:
+        w, h = asset.dimensions
+        return PhotoItem(
+            id=asset.id,
+            filename=asset.filename,
+            size=int(asset.size or 0),
+            taken=asset.asset_date,
+            added=asset.added_date,
+            width=w,
+            height=h,
+            kind=asset.item_type,
+            live=bool(asset.is_live_photo),
+        )
+
+    def album_names(self) -> list[str]:
+        names = [a.name for a in self.api.photos.albums]
+        smart = [n for n in SMART_ALBUMS if n in names]
+        mine = sorted(
+            n for n in names if n not in SMART_ALBUMS
+            and n not in ("Library", "Recently Deleted", "Hidden", "All Photos")
+        )
+        return smart + mine
+
+    def album_item_ids(self, name: str) -> set[str]:
+        album = self.api.photos.albums.find(name)
+        if album is None:
+            raise SourceError(f"Album not found: {name}")
+        return {p.id for p in album.photos}
+
+    def thumbnail(self, item_id: str) -> tuple[bytes, str] | None:
+        asset = self._assets.get(item_id)
+        if asset is None:
+            return None
+        version = "thumb_image" if asset.item_type == "movie" else "thumb"
+        data = asset.download(version)
+        if not data and asset.item_type != "movie":
+            data = asset.download("medium")
+        return (data, "image/jpeg") if data else None
+
+    # ---- the only destructive call ------------------------------------
+    def delete(self, item_id: str) -> bool:
+        asset = self._assets.get(item_id)
+        if asset is None:
+            raise SourceError("That item is no longer loaded. Rescan and retry.")
+        return bool(asset.delete())
+
+
+class DemoSource:
+    """A fake library of generated pictures. Nothing leaves your computer.
+
+    Use it to try every feature, including delete, with zero risk.
+    """
+
+    is_demo = True
+
+    def __init__(self, count: int = 600, seed: int = 7) -> None:
+        self.count = count
+        self.rng = random.Random(seed)
+        self.deleted: set[str] = set()
+        self._items: dict[str, PhotoItem] = {}
+        self._albums: dict[str, set[str]] = {}
+        self._build()
+
+    def login(self, apple_id: str, password: str) -> str:
+        return "ok"
+
+    def verify_2fa(self, code: str) -> bool:
+        return True
+
+    def _build(self) -> None:
+        start = datetime(2015, 1, 1, tzinfo=timezone.utc)
+        span = (datetime(2026, 11, 1, tzinfo=timezone.utc) - start).days
+        albums: dict[str, set[str]] = {
+            n: set() for n in ["Favorites", "Screenshots", "Videos", "Live",
+                               "Vacation 2023", "Family", "Receipts"]
+        }
+        for i in range(self.count):
+            r = self.rng.random()
+            taken = start + timedelta(days=self.rng.randint(0, span),
+                                      seconds=self.rng.randint(0, 86399))
+            if r < 0.15:
+                kind, ext, w, h = "movie", "MOV", 1920, 1080
+                size = self.rng.randint(5_000_000, 400_000_000)
+            elif r < 0.35:
+                kind, ext, w, h = "image", "PNG", 1179, 2556
+                size = self.rng.randint(200_000, 3_000_000)
+            else:
+                kind, ext = "image", self.rng.choice(["HEIC", "HEIC", "JPG"])
+                w, h = self.rng.choice([(4032, 3024), (3024, 4032)])
+                size = self.rng.randint(1_000_000, 8_000_000)
+            item = PhotoItem(
+                id=f"demo-{i:05d}",
+                filename=f"IMG_{1000 + i}.{ext}",
+                size=size, taken=taken, added=taken + timedelta(minutes=3),
+                width=w, height=h, kind=kind,
+                live=(kind == "image" and ext == "HEIC" and self.rng.random() < .5),
+            )
+            self._items[item.id] = item
+            if kind == "movie":
+                albums["Videos"].add(item.id)
+            if ext == "PNG":
+                albums["Screenshots"].add(item.id)
+            if item.live:
+                albums["Live"].add(item.id)
+            if self.rng.random() < 0.05:
+                albums["Favorites"].add(item.id)
+            if taken.year == 2023 and taken.month in (7, 8):
+                albums["Vacation 2023"].add(item.id)
+            if self.rng.random() < 0.08:
+                albums["Family"].add(item.id)
+            if ext == "JPG" and self.rng.random() < 0.1:
+                albums["Receipts"].add(item.id)
+        # Some exact duplicates (same size, dimensions and time) to exercise
+        # the duplicate finder.
+        originals = list(self._items.values())[: self.count // 20]
+        for j, src in enumerate(originals):
+            dup = PhotoItem(
+                id=f"demo-dup-{j:04d}", filename=src.filename, size=src.size,
+                taken=src.taken, added=src.added + timedelta(days=30),
+                width=src.width, height=src.height, kind=src.kind, live=src.live,
+            )
+            self._items[dup.id] = dup
+        self._albums = albums
+
+    def iter_items(self) -> Iterator[PhotoItem]:
+        for item in self._items.values():
+            if item.id not in self.deleted:
+                yield item
+
+    def count_hint(self) -> int | None:
+        return len(self._items) - len(self.deleted)
+
+    def album_names(self) -> list[str]:
+        return list(self._albums)
+
+    def album_item_ids(self, name: str) -> set[str]:
+        return set(self._albums.get(name, set()))
+
+    def thumbnail(self, item_id: str) -> tuple[bytes, str] | None:
+        item = self._items.get(item_id)
+        if item is None:
+            return None
+        hue = int(item_id.split("-")[-1]) * 37 % 360
+        label = item.filename.split(".")[0][-4:]
+        icon = "▶" if item.kind == "movie" else ""
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240">'
+            f'<rect width="240" height="240" fill="hsl({hue},45%,55%)"/>'
+            f'<text x="120" y="135" font-size="40" text-anchor="middle" '
+            f'fill="white" font-family="sans-serif">{icon}{label}</text></svg>'
+        )
+        return svg.encode(), "image/svg+xml"
+
+    def delete(self, item_id: str) -> bool:
+        if item_id not in self._items:
+            raise SourceError("Unknown item")
+        self.deleted.add(item_id)
+        return True
+
+
+def thumb_cache_key(item_id: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in item_id)
+
+
+__all__ = [
+    "PhotoItem", "SourceError", "ICloudSource", "DemoSource",
+    "SMART_ALBUMS", "thumb_cache_key",
+]

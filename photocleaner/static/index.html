@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>iCloud Photo Cleaner</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- Sign in -->
+  <section id="screen-login" class="screen center" hidden>
+    <div class="card narrow">
+      <h1>iCloud Photo Cleaner</h1>
+      <p class="muted">Sort your iCloud Photos and delete many at once. Your password is sent only to Apple and is never saved.</p>
+      <form id="login-form">
+        <label>Apple ID <input id="apple-id" type="email" autocomplete="username" required></label>
+        <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit" class="primary">Sign in to iCloud</button>
+      </form>
+      <div class="or">or</div>
+      <button id="demo-btn" class="ghost">Try the demo library (nothing real is touched)</button>
+      <p id="login-error" class="error" hidden></p>
+      <details class="help">
+        <summary>Sign-in trouble?</summary>
+        <p>If you use <b>Advanced Data Protection</b>, turn on <b>Access iCloud Data on the Web</b> on your iPhone: Settings, your name, iCloud.</p>
+      </details>
+    </div>
+  </section>
+
+  <!-- 2FA -->
+  <section id="screen-2fa" class="screen center" hidden>
+    <div class="card narrow">
+      <h1>Enter the code</h1>
+      <p class="muted">Apple sent a 6 digit code to your devices or phone.</p>
+      <form id="code-form">
+        <input id="code" inputmode="numeric" maxlength="8" autocomplete="one-time-code" required>
+        <button type="submit" class="primary">Verify</button>
+      </form>
+      <p id="code-error" class="error" hidden></p>
+    </div>
+  </section>
+
+  <!-- Main -->
+  <section id="screen-main" class="screen" hidden>
+    <header class="topbar">
+      <strong>iCloud Photo Cleaner</strong>
+      <span id="account" class="muted"></span>
+      <span id="scan-status" class="muted"></span>
+      <span class="spacer"></span>
+      <button id="safe-btn" class="badge"></button>
+      <button id="rescan-btn" class="ghost">Rescan</button>
+      <button id="logout-btn" class="ghost">Sign out</button>
+    </header>
+
+    <div class="layout">
+      <aside class="filters">
+        <h3>Show</h3>
+        <div class="seg" id="kind">
+          <button data-v="all" class="on">All</button>
+          <button data-v="image">Photos</button>
+          <button data-v="movie">Videos</button>
+          <button data-v="live">Live</button>
+          <button data-v="screenshot">Screenshots</button>
+        </div>
+        <label>Album <select id="album"><option value="">Whole library</option></select></label>
+        <label>Sort by
+          <select id="sort">
+            <option value="taken_desc">Date taken, newest first</option>
+            <option value="taken_asc">Date taken, oldest first</option>
+            <option value="added_desc">Recently added</option>
+            <option value="size_desc">Largest first</option>
+            <option value="size_asc">Smallest first</option>
+            <option value="name_asc">File name</option>
+          </select>
+        </label>
+        <div class="row2 dates">
+          <label>Taken from <input id="date_from" type="date"></label>
+          <label>Taken to <input id="date_to" type="date"></label>
+        </div>
+        <div class="row2">
+          <label>Min MB <input id="min_mb" type="number" min="0" step="any"></label>
+          <label>Max MB <input id="max_mb" type="number" min="0" step="any"></label>
+        </div>
+        <label>File type
+          <select id="ext">
+            <option value="">Any</option><option>heic</option><option>jpg</option><option>png</option>
+            <option>mov</option><option>mp4</option><option>dng</option><option>gif</option>
+          </select>
+        </label>
+        <label>File name contains <input id="text" type="search"></label>
+        <label class="check"><input id="duplicates_only" type="checkbox"> Likely duplicates only</label>
+        <button id="reset-filters" class="ghost small">Reset filters</button>
+      </aside>
+
+      <main>
+        <div class="selbar">
+          <span id="result-count"></span>
+          <span class="spacer"></span>
+          <button id="sel-all" class="ghost small">Select all matching</button>
+          <button id="sel-dups" class="ghost small" title="Selects every extra copy and keeps the oldest one of each set">Select duplicate extras</button>
+          <button id="sel-clear" class="ghost small">Clear</button>
+          <span id="sel-count" class="muted"></span>
+          <button id="delete-btn" class="danger" disabled>Delete selected…</button>
+        </div>
+        <p class="tip muted">Click to select. Shift+click to select a range.</p>
+        <div id="grid" class="grid"></div>
+        <div id="more" class="more"></div>
+      </main>
+    </div>
+  </section>
+
+  <!-- Delete review -->
+  <dialog id="dlg-delete">
+    <h2 id="del-title">Review before deleting</h2>
+    <div id="del-mode"></div>
+    <ul id="del-summary" class="summary"></ul>
+    <div id="del-sample" class="sample"></div>
+    <p>To confirm, type <code id="del-phrase"></code> below.</p>
+    <input id="del-input" autocomplete="off" spellcheck="false">
+    <p id="del-error" class="error" hidden></p>
+    <div class="actions">
+      <button id="del-cancel" class="ghost">Cancel</button>
+      <button id="del-go" class="danger" disabled>Delete</button>
+    </div>
+  </dialog>
+
+  <!-- Delete progress -->
+  <dialog id="dlg-progress">
+    <h2 id="prog-title">Deleting…</h2>
+    <progress id="prog-bar" max="1" value="0"></progress>
+    <p id="prog-text"></p>
+    <p class="muted small">A log of every item is saved in <code id="prog-log"></code></p>
+    <div class="actions">
+      <button id="prog-stop" class="ghost">Stop</button>
+      <button id="prog-close" class="primary" hidden>Done</button>
+    </div>
+  </dialog>
+
+  <!-- Safe mode off -->
+  <dialog id="dlg-safe">
+    <h2>Turn off safe mode?</h2>
+    <p>Safe mode does a dry run: it shows what would be deleted and changes nothing. With it off, deletes are real and items move to <b>Recently Deleted</b> in iCloud, where Apple keeps them for about 30 days.</p>
+    <p>Type <code>REAL DELETES</code> to continue.</p>
+    <input id="safe-input" autocomplete="off">
+    <p id="safe-error" class="error" hidden></p>
+    <div class="actions">
+      <button id="safe-cancel" class="ghost">Keep safe mode on</button>
+      <button id="safe-go" class="danger">Turn off safe mode</button>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
