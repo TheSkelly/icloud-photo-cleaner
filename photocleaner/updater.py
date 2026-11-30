@@ -49,8 +49,20 @@ def asset_name() -> str | None:
     return None
 
 
+def running_from_dmg() -> bool:
+    return (sys.platform == "darwin" and bool(getattr(sys, "frozen", False))
+            and str(_current_mac_bundle()).startswith("/Volumes/"))
+
+
 def can_self_update() -> bool:
-    return bool(getattr(sys, "frozen", False)) and asset_name() is not None
+    if not getattr(sys, "frozen", False) or asset_name() is None:
+        return False
+    if sys.platform == "darwin":
+        bundle = _current_mac_bundle()
+        # Running straight from the DMG (read-only) or a folder we can't write.
+        if str(bundle).startswith("/Volumes/") or not os.access(bundle.parent, os.W_OK):
+            return False
+    return True
 
 
 class Updater:
@@ -59,6 +71,7 @@ class Updater:
             "current": __version__, "latest": None, "available": False,
             "can_install": can_self_update(), "status": "idle",
             "progress": 0, "error": None, "url": None,
+            "from_dmg": running_from_dmg(),
         }
         self._asset_url: str | None = None
         self._lock = threading.Lock()
@@ -153,7 +166,11 @@ def _install_mac(dmg: Path) -> None:
         shutil.rmtree(old, ignore_errors=True)
         subprocess.run(["ditto", str(apps[0]), str(staged)], check=True)
         bundle.rename(old)
-        staged.rename(bundle)
+        try:
+            staged.rename(bundle)
+        except OSError:
+            old.rename(bundle)  # put the working copy back
+            raise
     finally:
         subprocess.run(["hdiutil", "detach", "-quiet", str(mount)], check=False)
     # Reopen once this process has quit, then tidy up the old copy.
@@ -167,7 +184,11 @@ def _install_windows(new_exe: Path) -> None:
     if old.exists():
         old.unlink()
     current.rename(old)  # a running exe can be renamed, not overwritten
-    shutil.copy2(new_exe, current)
+    try:
+        shutil.copy2(new_exe, current)
+    except OSError:
+        old.rename(current)
+        raise
     subprocess.Popen([str(current)], creationflags=0x00000008)  # DETACHED_PROCESS
 
 

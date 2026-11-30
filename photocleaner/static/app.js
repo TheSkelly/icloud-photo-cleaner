@@ -393,6 +393,12 @@ $("ai-go").onclick = async () => {
 async function checkUpdate(tries = 0) {
   let u;
   try { u = await api("/api/update"); } catch { return; }
+  if (u.from_dmg) {
+    $("update-banner").hidden = false;
+    $("upd-text").textContent = "You're running the app from the installer window. Quit, then drag iCloud Photo Cleaner into your Applications folder and open it from there, so it stays installed and can update itself.";
+    $("upd-go").hidden = true;
+    return;
+  }
   if (!u.latest && tries < 5) return setTimeout(() => checkUpdate(tries + 1), 3000);
   if (!u.available) return;
   $("update-banner").hidden = false;
