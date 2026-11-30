@@ -36,12 +36,18 @@
   <section id="screen-2fa" class="screen center" hidden>
     <div class="card narrow">
       <h1>Enter the code</h1>
-      <p class="muted">Apple sent a 6 digit code to your devices or phone.</p>
+      <p class="muted">Apple sent a 6 digit code to your devices or phone. On your iPhone, tap <b>Allow</b> first, then enter the code it shows. Always use the newest code.</p>
       <form id="code-form">
-        <input id="code" inputmode="numeric" maxlength="8" autocomplete="one-time-code" required>
+        <input id="code" inputmode="numeric" maxlength="9" autocomplete="one-time-code" required>
         <button type="submit" class="primary">Verify</button>
       </form>
       <p id="code-error" class="error" hidden></p>
+      <p id="code-info" class="muted small" hidden></p>
+      <p class="small">
+        <button type="button" id="code-resend" class="link">Send a new code</button>
+        &nbsp;·&nbsp;
+        <button type="button" id="code-sms" class="link">Text me a code instead</button>
+      </p>
     </div>
   </section>
 

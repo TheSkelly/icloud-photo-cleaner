@@ -69,6 +69,7 @@ def setup_logging(home: Path) -> None:
     handler._photocleaner = True  # type: ignore[attr-defined]
     log.addHandler(handler)
     log.setLevel(logging.INFO)
+    logging.getLogger("pyicloud").setLevel(logging.DEBUG)
 
 
 def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
@@ -177,11 +178,20 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         if st.source is None:
             raise HTTPException(400, "Sign in first.")
         if not st.source.verify_2fa(str(body.get("code", ""))):
-            raise HTTPException(400, "That code didn't work. Try again.")
+            raise HTTPException(400, "Apple said that code didn't work. Codes only work once, "
+                                "so Apple is sending you a new one now. Wait for it and enter "
+                                "the newest code, or click \"Text me a code instead\".")
         st.needs_2fa = False
         st.signed_in = True
         st.library.start_scan()
         return state()
+
+    @app.post("/api/2fa/resend")
+    def two_factor_resend(body: dict = Body(default={})):
+        if st.source is None or not st.needs_2fa:
+            raise HTTPException(400, "Sign in first.")
+        how = st.source.resend_2fa(sms=bool(body.get("sms")))
+        return {"sent": how}
 
     @app.post("/api/logout")
     def logout():

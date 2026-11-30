@@ -86,9 +86,23 @@ $("login-form").addEventListener("submit", async (e) => {
 $("demo-btn").onclick = async () => { await api("/api/demo", { body: {} }); await afterSignIn(); };
 $("code-form").addEventListener("submit", async (e) => {
   e.preventDefault(); err($("code-error"));
+  err($("code-info"));
+  const btn = e.submitter || $("code-form").querySelector("button");
+  btn.disabled = true;
   try { await api("/api/2fa", { body: { code: $("code").value } }); $("code").value = ""; await afterSignIn(); }
-  catch (ex) { err($("code-error"), ex.message); }
+  catch (ex) { $("code").value = ""; err($("code-error"), ex.message); }
+  finally { btn.disabled = false; }
 });
+async function resendCode(sms) {
+  err($("code-error")); err($("code-info"));
+  try {
+    await api("/api/2fa/resend", { body: { sms } });
+    err($("code-info"), sms ? "A code is on its way by text message. Enter it above."
+                            : "Apple is sending a new code to your devices. Enter the newest one.");
+  } catch (ex) { err($("code-error"), ex.message); }
+}
+$("code-resend").onclick = () => resendCode(false);
+$("code-sms").onclick = () => resendCode(true);
 $("logout-btn").onclick = async () => { await api("/api/logout", { body: {} }); S.selected.clear(); S.lastLoaded = -1; refreshState(); };
 $("rescan-btn").onclick = async () => { await api("/api/scan", { body: {} }); S.selected.clear(); S.lastLoaded = -1; updateSel(); poll(); };
 

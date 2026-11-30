@@ -72,3 +72,17 @@ def test_login_2fa_list_and_delete(monkeypatch, tmp_path):
     assert src.thumbnail("a1") == (b"jpeg", "image/jpeg")
     assert src.delete("a2") is True
     assert src.api.assets[2].deleted and not src.api.assets[1].deleted
+
+
+def test_2fa_code_with_spaces_and_fresh_code_after_failure(monkeypatch, tmp_path):
+    import pyicloud
+    monkeypatch.setattr(pyicloud, "PyiCloudService", FakeService)
+    src = ICloudSource(tmp_path)
+    src.login("me@example.com", "pw")
+    src.api.code_requested = False
+    assert not src.verify_2fa("000 000")
+    assert src.api.code_requested  # a new code is requested after a wrong one
+    assert src.verify_2fa(" 123 456 ")
+    import pytest
+    with pytest.raises(Exception):
+        src.verify_2fa("12345")

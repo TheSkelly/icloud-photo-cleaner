@@ -150,17 +150,73 @@ class ICloudSource:
     def verify_2fa(self, code: str) -> bool:
         if self.api is None:
             raise SourceError("Sign in first.")
+        # iPhones show the code as "123 456"; Apple only wants the digits.
+        code = "".join(ch for ch in str(code) if ch.isdigit())
+        if len(code) != 6:
+            raise SourceError("Enter the 6 digit code (numbers only).")
+        method = getattr(self.api, "two_factor_delivery_method", "unknown")
+        LOG.info("Checking 2FA code (delivery: %s)", method)
         try:
-            ok = bool(self.api.validate_2fa_code(code.strip()))
+            ok = bool(self.api.validate_2fa_code(code))
         except Exception as exc:  # noqa: BLE001
             LOG.exception("2FA verification failed")
+            self._fresh_code_after_failure()
+            raise SourceError(
+                explain_icloud_error(exc)
+                + " Apple is sending you a new code; enter the newest one."
+            ) from exc
+        if not ok and self._session_is_trusted():
+            # Apple accepted the code but pyicloud's final check disagreed.
+            LOG.info("Code was reported wrong, but the session is trusted; continuing.")
+            ok = True
+        if ok:
+            if not getattr(self.api, "is_trusted_session", True):
+                try:
+                    self.api.trust_session()
+                except Exception:  # noqa: BLE001
+                    LOG.warning("trust_session failed", exc_info=True)
+            return True
+        LOG.warning("Apple rejected the 2FA code (delivery: %s)", method)
+        # A code only works once, and with Apple's newer iPhone prompt the
+        # verification session ends after any attempt. Start a fresh one so the
+        # next code the person gets can actually be checked.
+        self._fresh_code_after_failure()
+        return False
+
+    def _session_is_trusted(self) -> bool:
+        try:
+            return bool(self.api.is_trusted_session) and not bool(self.api.requires_2fa)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _fresh_code_after_failure(self) -> None:
+        try:
+            self.api.request_2fa_code()
+        except Exception:  # noqa: BLE001
+            LOG.warning("Requesting a fresh 2FA code failed", exc_info=True)
+
+    def resend_2fa(self, sms: bool = False) -> str:
+        """Ask Apple for a new code. Returns how it was sent: 'sms' or 'device'."""
+        if self.api is None:
+            raise SourceError("Sign in first.")
+        try:
+            if sms:
+                send_sms = getattr(self.api, "_request_sms_2fa_code", None)
+                if send_sms is None or self.api._trusted_phone_number() is None:
+                    raise SourceError("Apple didn't give a phone number to text a code to.")
+                send_sms()
+                LOG.info("Requested 2FA code by text message")
+                return "sms"
+            self.api._two_factor_code_requested = False
+            self.api.request_2fa_code()
+            LOG.info("Requested a new 2FA code (delivery: %s)",
+                     getattr(self.api, "two_factor_delivery_method", "unknown"))
+            return "device"
+        except SourceError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("Requesting a 2FA code failed")
             raise SourceError(explain_icloud_error(exc)) from exc
-        if ok and not self.api.is_trusted_session:
-            try:
-                self.api.trust_session()
-            except Exception:  # noqa: BLE001
-                LOG.warning("trust_session failed", exc_info=True)
-        return ok
 
     # ---- reading -------------------------------------------------------
     def iter_items(self) -> Iterator[PhotoItem]:
@@ -269,6 +325,9 @@ class DemoSource:
 
     def verify_2fa(self, code: str) -> bool:
         return True
+
+    def resend_2fa(self, sms: bool = False) -> str:
+        return "sms" if sms else "device"
 
     def _build(self) -> None:
         start = datetime(2015, 1, 1, tzinfo=timezone.utc)
