@@ -56,10 +56,13 @@ jobs:
           --osx-bundle-identifier io.github.theskelly.icloudphotocleaner
           --add-data "photocleaner/static:photocleaner/static"
           --collect-all pyicloud
+          --collect-all fido2
+          --collect-data certifi
           --collect-submodules webview
           run.py
       - name: Smoke test the built app
         run: |
+          "dist/iCloud Photo Cleaner.app/Contents/MacOS/iCloud Photo Cleaner" --self-test
           "dist/iCloud Photo Cleaner.app/Contents/MacOS/iCloud Photo Cleaner" --no-browser --port 8765 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8765/ >/dev/null && echo "app is up" && break; sleep 1; done
           curl -sf http://127.0.0.1:8765/ >/dev/null
@@ -94,8 +97,15 @@ jobs:
           --icon icon.ico
           --add-data "photocleaner/static;photocleaner/static"
           --collect-all pyicloud
+          --collect-all fido2
+          --collect-data certifi
           --collect-submodules webview
           run.py
+      - name: Smoke test the built app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\iCloudPhotoCleaner.exe -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$HOME\photocleaner-self-test-failed.txt" -ErrorAction SilentlyContinue; exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: windows

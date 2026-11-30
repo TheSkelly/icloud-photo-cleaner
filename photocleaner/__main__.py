@@ -7,6 +7,7 @@ default web browser.
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import threading
 import time
@@ -36,6 +37,23 @@ def wait_until_up(port: int, timeout: float = 20.0) -> None:
             time.sleep(0.1)
 
 
+def self_test() -> None:
+    """Exercise the bundled dependencies that load data files at runtime."""
+    import anthropic  # noqa: F401
+    import fido2.rpid
+    import keyring  # noqa: F401
+    import pyicloud  # noqa: F401
+    from pyicloud import PyiCloudService  # noqa: F401
+
+    assert fido2.rpid.verify_rp_id("apple.com", "https://idmsa.apple.com")
+    import certifi
+    from pathlib import Path
+    assert Path(certifi.where()).exists()
+    from .server import STATIC
+    assert (STATIC / "index.html").exists()
+    print("self-test ok", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument("--port", type=int, default=0)
@@ -43,7 +61,21 @@ def main() -> None:
                         help="open in your web browser instead of an app window")
     parser.add_argument("--no-browser", action="store_true",
                         help="just run the server (for testing)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check the packaged app has everything it needs, then exit")
     args = parser.parse_args()
+    if args.self_test:
+        try:
+            self_test()
+        except Exception as exc:  # noqa: BLE001
+            import sys
+            import traceback
+            if sys.stderr:
+                traceback.print_exc()
+            from pathlib import Path
+            (Path.home() / "photocleaner-self-test-failed.txt").write_text(repr(exc))
+            os._exit(1)
+        os._exit(0)
 
     port = args.port or free_port()
     app = create_app()
