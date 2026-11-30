@@ -69,11 +69,14 @@ class AppState:
 
     def forget_account(self) -> None:
         self._account_file.unlink(missing_ok=True)
+        shutil.rmtree(self.home / "library", ignore_errors=True)
         shutil.rmtree(self.home / "session", ignore_errors=True)
 
     def attach(self, source: Any, account: str) -> None:
         self.source = source
-        self.library = Library(source)
+        key = hashlib.sha1(account.encode()).hexdigest()[:12]
+        cache = None if getattr(source, "is_demo", False) else self.home / "library" / f"{key}.json"
+        self.library = Library(source, cache)
         self.deleter = Deleter(self.library, self.home / "logs")
         key = hashlib.sha1(account.encode()).hexdigest()[:12]
         self.ai = AIIndex(self.library, self.home / "ai" / f"{key}.json")

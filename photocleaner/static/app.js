@@ -60,6 +60,7 @@ async function refreshState() {
   $("safe-label").textContent = st.safe_mode ? "Dry run: on" : "Dry run: off, deletes are real";
   const sc = st.scan || {};
   $("scan-status").textContent =
+    sc.state === "scanning" && sc.from_cache ? `${sc.loaded.toLocaleString()} items (saved copy). Checking iCloud for changes… ${sc.fetched.toLocaleString()}${sc.total ? " of " + sc.total.toLocaleString() : ""}` :
     sc.state === "scanning" ? `Loading library… ${sc.loaded.toLocaleString()}${sc.total ? " of " + sc.total.toLocaleString() : ""}` :
     sc.state === "error" ? `Loading failed: ${sc.error}` :
     sc.state === "done" ? `${sc.loaded.toLocaleString()} items loaded` : "";
@@ -72,10 +73,12 @@ async function poll() {
     const st = await refreshState();
     if (st && st.signed_in) {
       const sc = st.scan;
-      if (sc && sc.loaded !== S.lastLoaded && (sc.state !== "scanning" || sc.loaded - S.lastLoaded >= 500 || S.lastLoaded < 0)) {
+      const finished = S.lastScanState === "scanning" && sc && sc.state !== "scanning";
+      if (sc && (finished || (sc.loaded !== S.lastLoaded && (sc.state !== "scanning" || sc.loaded - S.lastLoaded >= 500 || S.lastLoaded < 0)))) {
         S.lastLoaded = sc.loaded;
         reload(true);
       }
+      S.lastScanState = sc ? sc.state : null;
       if (sc && sc.state === "scanning") S.pollTimer = setTimeout(poll, 1500);
     }
   } catch (e) { console.error(e); }

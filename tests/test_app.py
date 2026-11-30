@@ -248,3 +248,33 @@ def test_thumbnail_and_index(client):
     assert c.get("/").status_code == 200
     r = c.get("/api/thumb/demo-00001", params={"t": TOKEN})
     assert r.status_code == 200 and r.headers["content-type"].startswith("image/")
+
+
+def test_saved_copy_shows_instantly_then_refreshes(tmp_path):
+    cache = tmp_path / "lib.json"
+    src = DemoSource(count=50)
+    lib = Library(src, cache)
+    lib.start_scan()
+    wait_scan(lib)
+    assert cache.exists()
+    n = len(lib.items)
+
+    # Next launch: the saved copy is there before iCloud answers.
+    import threading
+    gate = threading.Event()
+
+    class Slow(DemoSource):
+        def iter_items(self):
+            gate.wait(5)
+            yield from super().iter_items()
+
+    src2 = Slow(count=50)
+    lib2 = Library(src2, cache)
+    lib2.start_scan()
+    assert len(lib2.items) == n and lib2.status()["from_cache"]
+    gone = next(iter(lib2.items))
+    lib2.forget(gone)  # deleted while refreshing
+    gate.set()
+    wait_scan(lib2)
+    assert not lib2.from_cache
+    assert gone not in lib2.items and len(lib2.items) == n - 1

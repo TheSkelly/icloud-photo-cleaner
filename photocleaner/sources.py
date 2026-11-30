@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import random
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -65,6 +66,10 @@ class PhotoItem:
             "live": self.live,
             "ext": Path(self.filename).suffix.lower().lstrip("."),
         }
+
+
+class _FallBack(Exception):
+    """The fast scan can't run here; use the plain one."""
 
 
 class SourceError(Exception):
@@ -235,13 +240,81 @@ class ICloudSource:
             raise SourceError(explain_icloud_error(exc)) from exc
 
     # ---- reading -------------------------------------------------------
+    PAGE = 100     # Apple's largest page
+    WORKERS = 6    # pages fetched at the same time
+
     def iter_items(self) -> Iterator[PhotoItem]:
-        photos = self.api.photos
-        for asset in photos.all.photos:
-            item = self._to_item(asset)
-            with self._lock:
-                self._assets[item.id] = asset
-            yield item
+        try:
+            yield from self._iter_items_parallel()
+        except _FallBack:
+            LOG.warning("Fast scan unavailable; loading one page at a time", exc_info=True)
+            yield from self._iter_items_sequential()
+
+    def _iter_items_sequential(self) -> Iterator[PhotoItem]:
+        for asset in self.api.photos.all.photos:
+            yield self._keep(asset)
+
+    def _keep(self, asset: Any) -> PhotoItem:
+        item = self._to_item(asset)
+        with self._lock:
+            self._assets[item.id] = asset
+        return item
+
+    def _iter_items_parallel(self) -> Iterator[PhotoItem]:
+        """Fetch many pages at once instead of one after another.
+
+        Each worker owns a window of PAGE positions. If Apple returns a short
+        page, the worker keeps asking from where it stopped until its window is
+        covered, so nothing is skipped. Duplicates are dropped by id."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from pyicloud.services.photos.constants import DirectionEnum
+
+        album = self.api.photos.all
+        fetch = getattr(album, "_get_photos_at", None)
+        if fetch is None:
+            raise _FallBack("no page fetcher")
+        total = len(album)
+        if not total:
+            return
+        page = self.PAGE
+
+        last_start = ((total - 1) // page) * page
+
+        def window(start: int) -> list[Any]:
+            # The last window keeps going until Apple runs out, in case photos
+            # were added after the count was taken.
+            last = start == last_start
+            got: list[Any] = []
+            pos = start
+            for _ in range(100000 if last else 10):
+                batch = list(fetch(pos, DirectionEnum.ASCENDING, page))
+                got.extend(batch)
+                pos += len(batch)
+                if not batch or (not last and pos >= start + page):
+                    break
+            return got
+
+        seen: set[str] = set()
+        starts = list(range(0, total, page))
+        t0 = time.monotonic()
+        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
+            futures = [pool.submit(window, s) for s in starts[:1]]
+            # Make sure the first page works before fanning out.
+            try:
+                first = futures[0].result()
+            except Exception as exc:  # noqa: BLE001
+                raise _FallBack(str(exc)) from exc
+            for asset in first:
+                if asset.id not in seen:
+                    seen.add(asset.id)
+                    yield self._keep(asset)
+            futures = [pool.submit(window, s) for s in starts[1:]]
+            for fut in as_completed(futures):
+                for asset in fut.result():
+                    if asset.id not in seen:
+                        seen.add(asset.id)
+                        yield self._keep(asset)
+        LOG.info("Scanned %d of %d items in %.1fs", len(seen), total, time.monotonic() - t0)
 
     def count_hint(self) -> int | None:
         try:
@@ -391,7 +464,7 @@ class ICloudSource:
         album = self._find_album(name) or self._find_album(name, refresh=True)
         if album is None:
             raise SourceError(f"Album not found: {name}")
-        asset = self._assets.get(item_id)
+        asset = self._asset(item_id)
         if asset is None:
             raise SourceError("That item is no longer loaded. Rescan and retry.")
         return bool(album.add_photo(asset))
@@ -401,8 +474,21 @@ class ICloudSource:
         got = self.thumbnail(item_id)
         return got[0] if got else None
 
-    def thumbnail(self, item_id: str) -> tuple[bytes, str] | None:
+    def _asset(self, item_id: str) -> Any:
         asset = self._assets.get(item_id)
+        if asset is None and self.api is not None:
+            try:
+                asset = self.api.photos.all.get(item_id)
+            except Exception:  # noqa: BLE001
+                LOG.info("Lookup of one item failed", exc_info=True)
+                asset = None
+            if asset is not None:
+                with self._lock:
+                    self._assets[item_id] = asset
+        return asset
+
+    def thumbnail(self, item_id: str) -> tuple[bytes, str] | None:
+        asset = self._asset(item_id)
         if asset is None:
             return None
         version = "thumb_image" if asset.item_type == "movie" else "thumb"
@@ -413,7 +499,7 @@ class ICloudSource:
 
     # ---- the only destructive call ------------------------------------
     def delete(self, item_id: str) -> bool:
-        asset = self._assets.get(item_id)
+        asset = self._asset(item_id)
         if asset is None:
             raise SourceError("That item is no longer loaded. Rescan and retry.")
         return bool(asset.delete())

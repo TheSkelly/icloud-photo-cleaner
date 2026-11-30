@@ -3,7 +3,7 @@
 No network: PyiCloudService is replaced with a fake object.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pyicloud
@@ -16,7 +16,7 @@ class FakeAsset:
         self.id = f"a{i}"
         self.filename = f"IMG_{i}.HEIC"
         self.size = 1000 * i
-        self.asset_date = datetime(2024, 1, i + 1, tzinfo=timezone.utc)
+        self.asset_date = datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(days=i)
         self.added_date = self.asset_date
         self.dimensions = (4032, 3024)
         self.item_type = "image"
@@ -122,3 +122,38 @@ def test_not_in_any_album_skips_smart_albums_and_folders(monkeypatch, tmp_path):
     assert src.all_album_item_ids() == {"a1"}
     names = src.album_names()
     assert "Trip" in names and "Old stuff" not in names and "Everything recent" not in names
+
+
+def test_parallel_scan_gets_every_item_even_with_short_pages(tmp_path):
+    class Album:
+        def __init__(self, n):
+            self.assets = [FakeAsset(i) for i in range(n)]
+            self.calls = 0
+        def __len__(self):
+            return len(self.assets) - 7  # count is stale: 7 photos added since
+        def _get_photos_at(self, index, direction, page_size):
+            self.calls += 1
+            # Apple sometimes returns a few less than asked for.
+            take = page_size - 3 if index % 2 == 0 else page_size
+            return iter(self.assets[index:index + take])
+
+    album = Album(1234)
+    src = ICloudSource(tmp_path)
+    src.api = SimpleNamespace(photos=SimpleNamespace(all=album))
+    ids = [i.id for i in src.iter_items()]
+    assert len(ids) == len(set(ids)) == 1234
+    assert album.calls > 1
+
+
+def test_scan_falls_back_when_first_page_fails(tmp_path):
+    class Album:
+        def __init__(self):
+            self.photos = [FakeAsset(i) for i in range(5)]
+        def __len__(self):
+            return 5
+        def _get_photos_at(self, *a):
+            raise RuntimeError("nope")
+
+    src = ICloudSource(tmp_path)
+    src.api = SimpleNamespace(photos=SimpleNamespace(all=Album()))
+    assert len(list(src.iter_items())) == 5

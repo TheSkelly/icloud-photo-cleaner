@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import threading
+from pathlib import Path
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -70,8 +72,12 @@ def duplicate_key(item: PhotoItem) -> tuple:
 
 
 class Library:
-    def __init__(self, source: Any) -> None:
+    def __init__(self, source: Any, cache_path: Path | None = None) -> None:
         self.source = source
+        self.cache_path = cache_path  # saved copy of the item list (no photos)
+        self.from_cache = False  # showing the saved copy while refreshing
+        self.fetched = 0  # items fetched so far in the current scan
+        self._forgotten: set[str] = set()
         self.items: dict[str, PhotoItem] = {}
         self.scan_state = "idle"  # idle | scanning | done | error
         self.scan_error: str | None = None
@@ -89,28 +95,92 @@ class Library:
                 return
             self.scan_state = "scanning"
             self.scan_error = None
-            self.items = {}
+            self.fetched = 0
+            self._forgotten = set()
+            # Show the saved copy right away (if any); the real list replaces
+            # it when the refresh finishes.
+            cached = self._load_cache() if not self.items else None
+            if cached:
+                self.items = cached
+                self.from_cache = True
+            elif not self.items:
+                self.from_cache = False
             self._album_cache = {}
             self._any_album_cache = None
             self._dup_groups = None
         threading.Thread(target=self._scan, daemon=True).start()
 
     def _scan(self) -> None:
+        # If something is already on screen (a saved copy, or a rescan), fill a
+        # fresh list in the background and swap it in at the end. Otherwise
+        # show items as they arrive.
+        background = bool(self.items)
+        fresh: dict[str, PhotoItem] = {} if background else self.items
         try:
             self.scan_total = self.source.count_hint()
             for item in self.source.iter_items():
                 with self._lock:
-                    self.items[item.id] = item
-                    self._dup_groups = None
+                    fresh[item.id] = item
+                    self.fetched += 1
+                    if not background:
+                        self._dup_groups = None
+            with self._lock:
+                for gone in self._forgotten:
+                    fresh.pop(gone, None)
+                self.items = fresh
+                self._dup_groups = None
+                self.from_cache = False
+            self._save_cache()
             self.scan_state = "done"
         except Exception as exc:  # noqa: BLE001
             self.scan_state = "error"
             self.scan_error = str(exc) or exc.__class__.__name__
 
+    # ---- saved copy ------------------------------------------------------
+    def _load_cache(self) -> dict[str, PhotoItem] | None:
+        if self.cache_path is None or not self.cache_path.exists():
+            return None
+        try:
+            from .sources import PhotoItem as _P
+            rows = json.loads(self.cache_path.read_text())
+            out: dict[str, PhotoItem] = {}
+            for r in rows.get("items", []):
+                out[r["id"]] = _P(
+                    id=r["id"], filename=r["filename"], size=r["size"],
+                    taken=datetime.fromisoformat(r["taken"]),
+                    added=datetime.fromisoformat(r["added"]),
+                    width=r.get("width"), height=r.get("height"),
+                    kind=r["kind"], live=r.get("live", False),
+                    master_id=r.get("master_id"),
+                )
+            return out or None
+        except Exception:  # noqa: BLE001 - a bad cache just means a normal scan
+            return None
+
+    def _save_cache(self) -> None:
+        if self.cache_path is None:
+            return
+        try:
+            with self._lock:
+                rows = [{
+                    "id": i.id, "filename": i.filename, "size": i.size,
+                    "taken": i.taken.isoformat(), "added": i.added.isoformat(),
+                    "width": i.width, "height": i.height, "kind": i.kind,
+                    "live": i.live, "master_id": i.master_id,
+                } for i in self.items.values()]
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": 1, "items": rows}))
+            tmp.replace(self.cache_path)
+        except Exception:  # noqa: BLE001
+            pass
+
     def status(self) -> dict[str, Any]:
         return {
             "state": self.scan_state,
             "loaded": len(self.items),
+            "fetched": self.fetched,
+            "from_cache": self.from_cache,
             "total": self.scan_total,
             "error": self.scan_error,
         }
@@ -245,6 +315,7 @@ class Library:
 
     def forget(self, item_id: str) -> None:
         with self._lock:
+            self._forgotten.add(item_id)
             self.items.pop(item_id, None)
             for ids in self._album_cache.values():
                 ids.discard(item_id)

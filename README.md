@@ -71,7 +71,7 @@ If you use **Advanced Data Protection**, turn on **Access iCloud Data on the Web
 ## Good to know
 
 - This uses Apple's iCloud web service through the open source [pyicloud](https://pypi.org/project/pyicloud/) library. Apple doesn't offer an official API for this, so an Apple change could break the app until the library is updated.
-- Loading a very large library (tens of thousands of items) takes a few minutes the first time. You can start browsing while it loads.
+- The first load of a large library fetches several pages at once and you can browse while it loads. After that the app opens instantly with a saved copy of the list (no photos are stored, only names, dates and sizes) and checks iCloud for changes in the background.
 - Shared Libraries and Shared Albums aren't included; only your personal library is shown.
 
 ## For developers
