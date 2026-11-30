@@ -243,17 +243,25 @@ async function reload(keepScroll = false) {
   if (S.noteFor !== S.filters.album) { S.noteFor = S.filters.album; showAlbumNote(); }
   paintView();
   S.offset = 0; S.order = [];
+  S.gen = (S.gen || 0) + 1;  // any answer for the previous view is now stale
+  S.loading = false;
   if (!keepScroll) window.scrollTo(0, 0);
+  // Stop thumbnails of the old view still downloading, so they don't hold up
+  // the new view.
+  $("grid").querySelectorAll("img").forEach((img) => { img.src = ""; });
   $("grid").innerHTML = "";
   await loadMore();
 }
 
 async function loadMore() {
   if (S.loading) return;
+  const gen = S.gen;
   S.loading = true;
+  if (!S.offset) $("more").textContent = "Loading…";
   try {
     const q = new URLSearchParams({ ...S.filters, sort: S.sort, offset: S.offset, limit: PAGE });
     const data = await api("/api/items?" + q);
+    if (gen !== S.gen) return;  // the view changed while this was loading
     S.total = data.total;
     $("result-count").textContent = `${data.total.toLocaleString()} items, ${fmtSize(data.total_size)}`;
     const frag = document.createDocumentFragment();
@@ -271,8 +279,8 @@ async function loadMore() {
       $("more").innerHTML = `Nothing matches these filters.` + (on.length ? `<br><span class="small">${on.map(escapeHtml).join(" · ")}</span> <a href="#" id="more-reset">Reset filters</a>` : "");
       const r = $("more-reset"); if (r) r.onclick = (e) => { e.preventDefault(); $("reset-filters").click(); };
     }
-  } catch (e) { $("more").textContent = e.message; }
-  finally { S.loading = false; }
+  } catch (e) { if (gen === S.gen) $("more").textContent = e.message; }
+  finally { if (gen === S.gen) S.loading = false; }
 }
 
 function tile(it) {
@@ -372,19 +380,25 @@ $("del-go").onclick = async () => {
     // The server still requires the plan's confirmation phrase; answering Yes supplies it.
     const job = await api("/api/delete/execute", { body: { plan_id: S.plan.plan_id, phrase: S.plan.phrase } });
     $("dlg-delete").close();
+    // It runs in the background: free the selection so you can keep working.
+    if (!job.dry_run) { S.selected.clear(); paintSel(); }
     openProgress(job);
   } catch (e) { err($("del-error"), e.message); $("del-go").disabled = false; }
 };
 
+// Delete progress sits in a small card at the bottom; the app stays usable.
 function openProgress(job) {
+  clearTimeout(S.delHide);
   $("prog-title").textContent = job.dry_run ? "Dry run…" : "Deleting…";
   $("prog-close").hidden = true; $("prog-stop").hidden = false;
-  $("prog-log").textContent = job.log;
-  $("dlg-progress").showModal();
+  $("prog-log").textContent = job.log; $("prog-log").title = job.log;
+  $("prog-bar").value = 0; $("prog-text").textContent = "";
+  $("job-delete").hidden = false;
   tickProgress();
 }
 async function tickProgress() {
-  const st = await refreshState();
+  let st;
+  try { st = await refreshState(); } catch { return setTimeout(tickProgress, 1500); }
   const j = st.job; if (!j) return;
   $("prog-bar").max = j.total || 1; $("prog-bar").value = j.done;
   const verb = j.dry_run ? "checked" : "deleted";
@@ -394,10 +408,11 @@ async function tickProgress() {
     j.state === "done" ? (j.dry_run ? "Dry run finished. Nothing was deleted." : "Delete finished") :
     j.state === "cancelled" ? "Stopped" : `Something went wrong: ${j.error}`;
   $("prog-stop").hidden = true; $("prog-close").hidden = false;
-  if (!j.dry_run) { S.selected.clear(); updateSel(); reload(true); refreshCounts(); }
+  if (!j.dry_run) { reload(true); refreshCounts(); }
+  if (j.state === "done" && !j.failed) S.delHide = setTimeout(() => { $("job-delete").hidden = true; }, 12000);
 }
 $("prog-stop").onclick = () => api("/api/delete/cancel", { body: {} });
-$("prog-close").onclick = () => $("dlg-progress").close();
+$("prog-close").onclick = () => { $("job-delete").hidden = true; };
 
 // ---------- safe mode ----------
 $("safe-toggle").onchange = async (e) => {
@@ -421,8 +436,8 @@ $("album-btn").onclick = () => {
     mine.map((a) => `<option>${escapeHtml(a)}</option>`).join("");
   $("alb-select").value = mine.length ? mine[0] : NEW_ALBUM;
   $("alb-new-wrap").hidden = $("alb-select").value !== NEW_ALBUM;
-  $("alb-new").value = ""; $("alb-msg").textContent = ""; err($("alb-error"));
-  $("alb-go").disabled = false; $("alb-go").hidden = false;
+  $("alb-new").value = ""; err($("alb-error"));
+  $("alb-go").disabled = false;
   $("dlg-album").showModal();
 };
 $("alb-select").onchange = () => { $("alb-new-wrap").hidden = $("alb-select").value !== NEW_ALBUM; };
@@ -438,23 +453,40 @@ $("alb-go").onclick = async () => {
       await loadAlbums();
     }
     $("alb-go").disabled = true;
-    await api("/api/albums/add", { body: { album: name, ids: [...S.selected] } });
+    const ids = [...S.selected];
+    await api("/api/albums/add", { body: { album: name, ids } });
+    // Runs in the background with progress at the bottom; keep browsing.
+    $("dlg-album").close();
+    S.selected.clear(); paintSel();
+    clearTimeout(S.albHide);
+    $("alb-title").textContent = `Adding to “${name}”…`;
+    $("alb-msg").textContent = ""; $("alb-bar").value = 0; $("alb-dismiss").hidden = true;
+    $("job-album").hidden = false;
     tickAlbum();
   } catch (e) { err($("alb-error"), e.message); $("alb-go").disabled = false; }
 };
+$("alb-dismiss").onclick = () => { $("job-album").hidden = true; };
 async function tickAlbum() {
-  const { job } = await api("/api/albums/job");
+  let job;
+  try { ({ job } = await api("/api/albums/job")); } catch { return setTimeout(tickAlbum, 1500); }
   if (!job) return;
-  $("alb-msg").textContent = `Adding to “${job.album}”: ${job.done.toLocaleString()} of ${job.total.toLocaleString()}` + (job.failed ? `, ${job.failed} failed` : "");
+  $("alb-bar").max = job.total || 1; $("alb-bar").value = job.done;
+  $("alb-msg").textContent = `${job.done.toLocaleString()} of ${job.total.toLocaleString()}` + (job.failed ? `, ${job.failed} failed` : "");
   if (job.state === "running") return setTimeout(tickAlbum, 600);
   if (job.state === "done") {
-    $("alb-msg").textContent = `Done. ${(job.done - job.failed).toLocaleString()} item(s) are in “${job.album}”.` + (job.failed ? ` ${job.failed} couldn't be added.` : "");
-    $("alb-go").hidden = true;
+    const n = job.done - job.failed;
+    $("alb-title").textContent = `Added to “${job.album}”`;
+    $("alb-msg").textContent = `Done. ${n.toLocaleString()} item${n === 1 ? " is" : "s are"} in “${job.album}”.` + (job.failed ? ` ${job.failed} couldn't be added.` : "");
     // Photos just added drop out of "Not in any album" (and show up in that album) right away.
-    S.selected.clear(); updateSel();
     S.noteFor = null;  // refresh the album counts too
     reload(true); refreshCounts();
-  } else err($("alb-error"), job.error || "Something went wrong.");
+    if (!job.failed) S.albHide = setTimeout(() => { $("job-album").hidden = true; }, 8000);
+    else $("alb-dismiss").hidden = false;
+  } else {
+    $("alb-title").textContent = "Couldn't add to the album";
+    $("alb-msg").textContent = job.error || "Something went wrong.";
+    $("alb-dismiss").hidden = false;
+  }
 }
 
 // ---------- AI search ----------

@@ -120,7 +120,8 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     await pg.click("#alb-go");
     for (let i = 0; i < 40 && !/Done/.test(await pg.innerText("#alb-msg")); i++) await w(200);
     ok("album created despite 'uncertain' and photos added", /Done\. 5 item/.test(await pg.innerText("#alb-msg")), await pg.innerText("#alb-msg") + " " + await pg.innerText("#alb-error"));
-    await pg.click("#alb-cancel"); await settle(); await w(500);
+    ok("album add runs in a bottom card, not a blocking dialog", await pg.isVisible("#job-album") && !(await pg.isVisible("#dlg-album")));
+    await settle(); await w(500);
     ok("added photos left 'Not in any album' without rescan", (await count()) === before - 5, `${before} -> ${await count()}`);
     ok("selection cleared after adding", (await pg.innerText("#sel-count")) === "");
     await pg.selectOption("#album", "QA Album"); await settle();
@@ -136,6 +137,7 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     await pg.click("#del-go");
     for (let i = 0; i < 40 && !/finished|Stopped|wrong/.test(await pg.innerText("#prog-title")); i++) await w(250);
     ok("dry run deletes nothing", /Nothing was deleted/.test(await pg.innerText("#prog-title")));
+    ok("delete progress is a bottom card; the app stays usable", await pg.isVisible("#job-delete") && !(await pg.evaluate(() => [...document.querySelectorAll("dialog")].some((d) => d.open))));
     await pg.click("#prog-close"); await settle();
     ok("count unchanged after dry run", (await count()) === E.all);
 

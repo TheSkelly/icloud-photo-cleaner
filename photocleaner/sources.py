@@ -491,12 +491,16 @@ class ICloudSource:
 
     def album_membership(self) -> list[tuple[str, set[str]]]:
         """(name, ids) for every album you made, including ones in folders."""
-        out = []
-        for album in self._my_albums():
+        from concurrent.futures import ThreadPoolExecutor
+        albums = self._my_albums()
+
+        def one(album: Any) -> tuple[str, set[str]]:
             ids = self._ids_of(album)
             LOG.info("Album %r: %d ids", album.name, len(ids))
-            out.append((album.name, ids))
-        return out
+            return album.name, ids
+        # A few albums at a time; much quicker with many albums.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(one, albums))
 
     def all_album_item_ids(self) -> set[str]:
         out: set[str] = set()

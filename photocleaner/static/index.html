@@ -164,6 +164,24 @@
       <button id="delete-btn" class="danger" disabled>Delete…</button>
     </div>
     <div id="toast" class="toast" hidden></div>
+
+    <!-- Deletes and album adds run in the background; progress shows here. -->
+    <div id="jobs" class="jobs">
+      <div id="job-delete" class="job" hidden>
+        <div class="job-head"><b id="prog-title">Deleting…</b><span class="spacer"></span>
+          <button id="prog-stop" class="ghost small">Stop</button>
+          <button id="prog-close" class="ghost small" hidden>Dismiss</button></div>
+        <progress id="prog-bar" max="1" value="0"></progress>
+        <div id="prog-text" class="muted small"></div>
+        <div class="muted small log">Log: <code id="prog-log"></code></div>
+      </div>
+      <div id="job-album" class="job" hidden>
+        <div class="job-head"><b id="alb-title">Adding to album…</b><span class="spacer"></span>
+          <button id="alb-dismiss" class="ghost small" hidden>Dismiss</button></div>
+        <progress id="alb-bar" max="1" value="0"></progress>
+        <div id="alb-msg" class="muted small"></div>
+      </div>
+    </div>
   </section>
 
   <!-- Delete: preview, then Yes / No -->
@@ -179,17 +197,6 @@
     </div>
   </dialog>
 
-  <!-- Delete progress -->
-  <dialog id="dlg-progress">
-    <h2 id="prog-title">Deleting…</h2>
-    <progress id="prog-bar" max="1" value="0"></progress>
-    <p id="prog-text"></p>
-    <p class="muted small">A log of every item is saved in <code id="prog-log"></code></p>
-    <div class="actions">
-      <button id="prog-stop" class="ghost">Stop</button>
-      <button id="prog-close" class="primary" hidden>Done</button>
-    </div>
-  </dialog>
 
   <!-- Safe mode off -->
   <dialog id="dlg-safe">
@@ -209,7 +216,6 @@
     <p class="muted small">In iCloud, albums are collections. Photos stay in your library, take no extra space, and show up in the album on all your devices.</p>
     <label>Album <select id="alb-select"></select></label>
     <label id="alb-new-wrap" hidden>New album name <input id="alb-new" maxlength="100"></label>
-    <p id="alb-msg" class="muted"></p>
     <p id="alb-error" class="error" hidden></p>
     <div class="actions">
       <button id="alb-cancel" class="ghost">Close</button>

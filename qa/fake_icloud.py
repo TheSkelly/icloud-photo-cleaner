@@ -35,6 +35,7 @@ class FakeAsset:
         self.deleted = False
 
     def download(self, version):
+        time.sleep(float(os.environ.get("QA_THUMB_DELAY", "0")))  # network time
         from PIL import Image
         import io
         img = Image.new("RGB", (64, 64), ((hash(self.id) >> 3) % 255, 120, 160))
@@ -54,6 +55,8 @@ class PhotoAlbum:
 
     @property
     def photos(self):
+        # Real albums are read page by page from iCloud.
+        time.sleep(float(os.environ.get("QA_ALBUM_DELAY", "0")) * (1 + len(self._members) // 100))
         for a in list(self._members):
             if not a.deleted:
                 yield a

@@ -173,3 +173,15 @@ progress { width: 100%; height: 10px; }
   .scan-bar, .account { display: none; }
   .topbar { height: auto; min-height: var(--top); flex-wrap: wrap; padding: 8px 12px; }
 }
+
+/* ---------- background jobs (delete, add to album) ---------- */
+.jobs { position: fixed; left: 12px; bottom: 16px; z-index: 9; display: grid; gap: 8px; width: 250px; }
+.job { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+       box-shadow: var(--shadow); display: grid; gap: 6px; animation: fadein .15s ease-out; }
+.job-head { display: flex; align-items: center; gap: 6px; }
+.job-head b { font-size: 13px; }
+.job progress { height: 6px; }
+.job .log { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job .log code { font-size: 10px; }
+@keyframes fadein { from { opacity: 0; transform: translateY(8px); } }
+@media (max-width: 860px) { .jobs { left: 50%; transform: translateX(-50%); bottom: 84px; width: min(360px, calc(100% - 32px)); } }

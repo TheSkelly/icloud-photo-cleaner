@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 from collections import defaultdict
@@ -11,6 +12,8 @@ from datetime import datetime
 from typing import Any, Iterable
 
 from .sources import PhotoItem, SourceError, looks_saved_from_app
+
+LOG = logging.getLogger(__name__)
 
 SORTS = {
     "taken_desc": (lambda i: i.taken, True),
@@ -94,6 +97,13 @@ class Library:
         self._album_cache: dict[str, set[str]] = {}
         self._any_album_cache: set[str] | None = None
         self._album_report: list[dict[str, Any]] | None = None
+        self._album_members: dict[str, set[str]] | None = None
+        # Photos this app put into albums (album name -> item ids). Always
+        # counted, so an album list fetched from iCloud before (or while) we
+        # added them can never make them pop back into "Not in any album".
+        self._added_here: dict[str, set[str]] = {}
+        self._report_lock = threading.Lock()  # one album check at a time
+        self._album_locks: dict[str, threading.Lock] = {}
         self._lock = threading.RLock()
         self._dup_groups: dict[str, list[str]] | None = None
         self.ai: Any = None  # AIIndex, attached by the server
@@ -115,9 +125,11 @@ class Library:
                 self.from_cache = True
             elif not self.items:
                 self.from_cache = False
-            self._album_cache = {}
-            self._any_album_cache = None
-            self._album_report = None
+            # Keep what we know about albums while the list refreshes (from
+            # the saved copy on launch). It's checked again when the refresh
+            # finishes, in the background, so views stay quick.
+            if self._album_report is None:
+                self._load_album_snapshot()
             self._dup_groups = None
         threading.Thread(target=self._scan, daemon=True).start()
 
@@ -143,6 +155,7 @@ class Library:
                 self.from_cache = False
             self._save_cache()
             self.scan_state = "done"
+            threading.Thread(target=self._refresh_albums, daemon=True).start()
         except Exception as exc:  # noqa: BLE001
             self.scan_state = "error"
             self.scan_error = str(exc) or exc.__class__.__name__
@@ -183,10 +196,42 @@ class Library:
                 } for i in self.items.values()]
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.cache_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"version": 1, "items": rows}))
+            with self._lock:
+                albums = None
+                if self._album_report is not None and self._album_members is not None:
+                    albums = {"report": self._album_report,
+                              "members": {k: sorted(v) for k, v in self._album_members.items()}}
+            tmp.write_text(json.dumps({"version": 1, "items": rows, "albums": albums}))
             tmp.replace(self.cache_path)
         except Exception:  # noqa: BLE001
             pass
+
+    def _load_album_snapshot(self) -> None:
+        """Album membership from the saved copy, so "Not in any album" and
+        albums show at once on launch."""
+        if self.cache_path is None or not self.cache_path.exists():
+            return
+        try:
+            data = json.loads(self.cache_path.read_text()).get("albums")
+            if not data:
+                return
+            members = {k: set(v) for k, v in data["members"].items()}
+            report = data["report"]
+        except Exception:  # noqa: BLE001
+            return
+        self._apply_albums(report, members)
+
+    def _refresh_albums(self) -> None:
+        """Re-check album membership with iCloud in the background and swap
+        it in; nothing waits on this."""
+        try:
+            with self._report_lock:
+                self._build_album_report_now()
+            with self._lock:
+                self._album_cache = {}
+            self._save_cache()
+        except Exception:  # noqa: BLE001
+            LOG.info("Background album check failed", exc_info=True)
 
     def status(self) -> dict[str, Any]:
         return {
@@ -210,12 +255,13 @@ class Library:
         """Library item ids that are in at least one of your own albums.
         Apple's automatic albums (Favorites, Screenshots, Videos...) don't count."""
         if self._any_album_cache is None:
-            self._build_album_report()
+            with self._report_lock:  # if a check is already running, wait for it
+                if self._any_album_cache is None:
+                    self._build_album_report_now()
         return self._any_album_cache  # type: ignore[return-value]
 
     def album_report(self) -> dict[str, Any]:
-        if self._album_report is None:
-            self._build_album_report()
+        self.ids_in_any_album()
         with self._lock:
             return {
                 "albums": list(self._album_report or []),
@@ -223,7 +269,15 @@ class Library:
                 "library": len(self.items),
             }
 
-    def _build_album_report(self) -> None:
+    def _build_album_report(self) -> None:  # kept for callers/tests
+        with self._report_lock:
+            self._build_album_report_now()
+
+    def _build_album_report_now(self) -> None:
+        if hasattr(self.source, "album_membership"):
+            membership = self.source.album_membership()
+        else:
+            membership = [("albums", set(self.source.all_album_item_ids()))]
         with self._lock:
             items = list(self.items.values())
         by_any_id: dict[str, str] = {}
@@ -233,11 +287,7 @@ class Library:
                 by_any_id.setdefault(it.master_id, it.id)
         n = len(items)
         report: list[dict[str, Any]] = []
-        union: set[str] = set()
-        if hasattr(self.source, "album_membership"):
-            membership = self.source.album_membership()
-        else:
-            membership = [("albums", set(self.source.all_album_item_ids()))]
+        members: dict[str, set[str]] = {}
         for name, ids in membership:
             matched = {by_any_id[i] for i in ids if i in by_any_id}
             skipped = (n >= self.WHOLE_LIBRARY_MIN
@@ -245,9 +295,23 @@ class Library:
             report.append({"name": name, "photos": len(matched),
                            "reported": len(ids), "skipped": skipped})
             if not skipped:
-                union |= matched
-        report.sort(key=lambda r: -r["photos"])
+                members[name] = members.get(name, set()) | matched
+        self._apply_albums(report, members)
+
+    def _apply_albums(self, report: list[dict[str, Any]], members: dict[str, set[str]]) -> None:
         with self._lock:
+            # Add back what this app put in albums, in case iCloud's answer
+            # was fetched before those adds went through.
+            for name, ids in self._added_here.items():
+                members[name] = members.get(name, set()) | ids
+            for row in report:
+                if row["name"] in members and not row["skipped"]:
+                    row["photos"] = len(members[row["name"]])
+            union: set[str] = set()
+            for ids in members.values():
+                union |= ids
+            report.sort(key=lambda r: -r["photos"])
+            self._album_members = members
             self._album_report = report
             self._any_album_cache = union
 
@@ -255,6 +319,10 @@ class Library:
         """Photos were just put in an album: update what we know right away,
         so views like "Not in any album" change without a rescan."""
         with self._lock:
+            mine = {i for i in ids if i in self.items}
+            self._added_here.setdefault(name, set()).update(mine)
+            if self._album_members is not None:
+                self._album_members.setdefault(name, set()).update(mine)
             extra = set(ids)
             for i in ids:
                 item = self.items.get(i)
@@ -263,10 +331,10 @@ class Library:
             if name in self._album_cache:
                 self._album_cache[name] |= extra
             if self._any_album_cache is not None:
-                self._any_album_cache |= {i for i in ids if i in self.items}
+                self._any_album_cache |= mine
             for row in self._album_report or []:
                 if row["name"] == name:
-                    row["photos"] += len(ids)
+                    row["photos"] = len((self._album_members or {}).get(name, mine))
                     break
 
     def albums_changed(self, name: str | None = None) -> None:
@@ -276,9 +344,18 @@ class Library:
         self._album_report = None
 
     def album_ids(self, name: str) -> set[str]:
-        if name not in self._album_cache:
-            self._album_cache[name] = self.source.album_item_ids(name)
-        return self._album_cache[name]
+        cached = self._album_cache.get(name)
+        if cached is None:
+            with self._lock:
+                lock = self._album_locks.setdefault(name, threading.Lock())
+            with lock:  # several requests for one album share one fetch
+                cached = self._album_cache.get(name)
+                if cached is None:
+                    cached = set(self.source.album_item_ids(name))
+                    with self._lock:
+                        self._album_cache[name] = cached
+        added = self._added_here.get(name)
+        return cached | added if added else cached
 
     # ---- duplicates ----------------------------------------------------
     def duplicate_groups(self) -> dict[str, list[str]]:

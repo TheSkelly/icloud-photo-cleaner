@@ -19,6 +19,7 @@ print(json.dumps({
     "screenshot": sum(p.item_type == "image" and p.filename.endswith(".PNG") for p in P),
     "no_album": len(P) - len(in_album),
     "vacation": 60,
+    "family": len(al["Family"]._members),
     "dates": sum(d1 <= p.asset_date.date() <= d2 for p in P),
     "min5": sum(p.size >= 5_000_000 for p in P),
     "max1": sum(p.size <= 1_000_000 for p in P),

@@ -204,6 +204,7 @@ def test_album_holding_whole_library_is_ignored_and_reported():
         time.sleep(0.01)
     # e.g. a Smart Album that iCloud reports as holding everything
     src._albums["Everything"] = set(lib.items)
+    lib.albums_changed()  # (the background album check may have run already)
     rep = lib.album_report()
     row = next(r for r in rep["albums"] if r["name"] == "Everything")
     assert row["skipped"]
