@@ -354,7 +354,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         if not name or len(name) > 100:
             raise HTTPException(400, "Give the album a name (up to 100 characters).")
         st.source.create_album(name)
-        st.library._album_cache.pop(name, None)
+        st.library.albums_changed(name)
         return {"albums": st.source.album_names(), "created": name}
 
     @app.post("/api/albums/add")
@@ -381,7 +381,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
                         except Exception:  # noqa: BLE001
                             job["failed"] += 1
                     job["done"] += 1
-                library._album_cache.pop(name, None)
+                library.albums_changed(name)
                 job["state"] = "done"
             except Exception as exc:  # noqa: BLE001
                 job["state"] = "error"

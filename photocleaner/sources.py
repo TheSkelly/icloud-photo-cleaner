@@ -50,6 +50,7 @@ class PhotoItem:
     kind: str  # "image" or "movie"
     live: bool = False
     raw: Any = field(default=None, repr=False, compare=False)
+    master_id: str | None = field(default=None, repr=False, compare=False)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -261,33 +262,133 @@ class ICloudSource:
             height=h,
             kind=asset.item_type,
             live=bool(asset.is_live_photo),
+            master_id=getattr(asset, "master_id", None),
         )
+
+    @staticmethod
+    def _is_folder(album: Any) -> bool:
+        return type(album).__name__ == "PhotoAlbumFolder"
+
+    @staticmethod
+    def _is_smart(album: Any) -> bool:
+        return type(album).__name__ == "SmartPhotoAlbum"
+
+    def _root_library(self) -> Any:
+        photos = self.api.photos
+        get = getattr(photos, "_get_root_library", None)
+        return get() if get else photos
+
+    def _album_types(self) -> dict[str, int]:
+        """Apple's type for each album record: 0 album, 3 folder, 6 smart album."""
+        cached = getattr(self, "_types_cache", None)
+        if cached is not None and all(getattr(a, "id", "") in cached for a in self.api.photos.albums
+                                      if not self._is_smart(a)):
+            return cached
+        self._types_cache = self._read_album_types()
+        return self._types_cache
+
+    def _read_album_types(self) -> dict[str, int]:
+        try:
+            from pyicloud.services.photos.mappers import record_field_value, record_name
+            fetch = getattr(self._root_library(), "_fetch_album_records", None)
+            if fetch is None:
+                return {}
+            out = {}
+            for rec in fetch():
+                try:
+                    out[record_name(rec)] = int(record_field_value(rec, "albumType") or 0)
+                except Exception:  # noqa: BLE001
+                    continue
+            return out
+        except Exception:  # noqa: BLE001
+            LOG.warning("Couldn't read album types", exc_info=True)
+            return {}
+
+    def _my_albums(self) -> list[Any]:
+        """Albums you made, including ones inside folders. Not folders, not
+        Apple's automatic albums, and not Smart Albums (those are saved
+        searches, so they can match most of a library)."""
+        types = self._album_types()
+        out = []
+        for a in self.api.photos.albums:
+            if self._is_folder(a) or self._is_smart(a):
+                continue
+            kind = types.get(getattr(a, "id", ""), 0)
+            if kind != 0:
+                LOG.info("Skipping album %r (type %s)", a.name, kind)
+                continue
+            out.append(a)
+        return out
 
     def album_names(self) -> list[str]:
-        names = [a.name for a in self.api.photos.albums]
+        all_albums = list(self.api.photos.albums)
+        names = {a.name for a in all_albums if self._is_smart(a)}
         smart = [n for n in SMART_ALBUMS if n in names]
-        mine = sorted(
-            n for n in names if n not in SMART_ALBUMS
-            and n not in ("Library", "Recently Deleted", "Hidden", "All Photos")
-        )
+        mine = sorted({a.name for a in self._my_albums()}, key=str.lower)
         return smart + mine
 
+    @staticmethod
+    def _ids_of(album: Any) -> set[str]:
+        out: set[str] = set()
+        for p in album.photos:
+            out.add(p.id)
+            master = getattr(p, "master_id", None)
+            if master:
+                out.add(master)
+        return out
+
     def album_item_ids(self, name: str) -> set[str]:
-        album = self.api.photos.albums.find(name)
-        if album is None:
+        # Several albums can share a name (for example in different folders).
+        matches = [a for a in self.api.photos.albums
+                   if a.name == name and not self._is_folder(a)]
+        if not matches:
             raise SourceError(f"Album not found: {name}")
-        return {p.id for p in album.photos}
+        out: set[str] = set()
+        for album in matches:
+            out |= self._ids_of(album)
+        return out
+
+    def all_album_item_ids(self) -> set[str]:
+        """Every item that's in at least one album you made (folders included)."""
+        out: set[str] = set()
+        albums = self._my_albums()
+        for album in albums:
+            ids = self._ids_of(album)
+            LOG.info("Album %r: %d ids", album.name, len(ids))
+            out |= ids
+        LOG.info("%d albums, %d ids in albums", len(albums), len(out))
+        return out
+
+    def _find_album(self, name: str, refresh: bool = False) -> Any:
+        if refresh:
+            try:
+                self._root_library().refresh_albums()
+            except Exception:  # noqa: BLE001
+                LOG.warning("Refreshing albums failed", exc_info=True)
+        for a in self.api.photos.albums:
+            if a.name == name and not self._is_folder(a) and not self._is_smart(a):
+                return a
+        return None
 
     def create_album(self, name: str) -> str:
-        if self.api.photos.albums.find(name) is not None:
+        if self._find_album(name) is not None:
             return name
-        album = self.api.photos.create_album(name)
-        if album is None:
+        try:
+            album = self.api.photos.create_album(name)
+        except Exception as exc:  # noqa: BLE001
+            # pyicloud sometimes can't confirm the album was made even though
+            # Apple made it. Look again before calling it a failure.
+            LOG.warning("create_album raised; checking whether it exists", exc_info=True)
+            if self._find_album(name, refresh=True) is not None:
+                return name
+            raise SourceError(f"iCloud didn't create the album {name!r}. "
+                              f"({exc.__class__.__name__}: {exc})") from exc
+        if album is None and self._find_album(name, refresh=True) is None:
             raise SourceError(f"iCloud didn't create the album {name!r}.")
         return name
 
     def add_to_album(self, name: str, item_id: str) -> bool:
-        album = self.api.photos.albums.find(name)
+        album = self._find_album(name) or self._find_album(name, refresh=True)
         if album is None:
             raise SourceError(f"Album not found: {name}")
         asset = self._assets.get(item_id)
@@ -424,6 +525,13 @@ class DemoSource:
 
     def album_item_ids(self, name: str) -> set[str]:
         return set(self._albums.get(name, set()))
+
+    def all_album_item_ids(self) -> set[str]:
+        out: set[str] = set()
+        for name, ids in self._albums.items():
+            if name not in SMART_ALBUMS:
+                out |= ids
+        return out
 
     def create_album(self, name: str) -> str:
         self._albums.setdefault(name, set())

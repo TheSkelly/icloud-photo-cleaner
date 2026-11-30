@@ -77,6 +77,7 @@ class Library:
         self.scan_error: str | None = None
         self.scan_total: int | None = None
         self._album_cache: dict[str, set[str]] = {}
+        self._any_album_cache: set[str] | None = None
         self._lock = threading.RLock()
         self._dup_groups: dict[str, list[str]] | None = None
         self.ai: Any = None  # AIIndex, attached by the server
@@ -90,6 +91,7 @@ class Library:
             self.scan_error = None
             self.items = {}
             self._album_cache = {}
+            self._any_album_cache = None
             self._dup_groups = None
         threading.Thread(target=self._scan, daemon=True).start()
 
@@ -117,13 +119,14 @@ class Library:
     def ids_in_any_album(self) -> set[str]:
         """Every item that is in at least one of your own albums.
         Apple's automatic albums (Favorites, Screenshots, Videos...) don't count."""
-        from .sources import SMART_ALBUMS
-        out: set[str] = set()
-        for name in self.source.album_names():
-            if name in SMART_ALBUMS:
-                continue
-            out |= self.album_ids(name)
-        return out
+        if self._any_album_cache is None:
+            self._any_album_cache = set(self.source.all_album_item_ids())
+        return self._any_album_cache
+
+    def albums_changed(self, name: str | None = None) -> None:
+        if name is not None:
+            self._album_cache.pop(name, None)
+        self._any_album_cache = None
 
     def album_ids(self, name: str) -> set[str]:
         if name not in self._album_cache:
@@ -165,7 +168,8 @@ class Library:
             items: Iterable[PhotoItem] = list(self.items.values())
         if f.album == NO_ALBUM:
             ids = self.ids_in_any_album()
-            items = [i for i in items if i.id not in ids]
+            items = [i for i in items if i.id not in ids
+                     and (i.master_id is None or i.master_id not in ids)]
         elif f.album:
             ids = self.album_ids(f.album)
             items = [i for i in items if i.id in ids]

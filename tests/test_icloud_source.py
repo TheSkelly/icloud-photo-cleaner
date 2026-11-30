@@ -31,10 +31,30 @@ class FakeAsset:
         return True
 
 
+class PhotoAlbum:
+    def __init__(self, name, id_, photos):
+        self.name, self.id, self.photos = name, id_, photos
+
+
+class SmartPhotoAlbum(PhotoAlbum):
+    pass
+
+
+class PhotoAlbumFolder(PhotoAlbum):
+    pass
+
+
 class FakeService:
     def __init__(self, apple_id, password, cookie_directory=None):
         assets = [FakeAsset(i) for i in range(3)]
-        album = SimpleNamespace(name="Favorites", photos=assets[:1])
+        album = SmartPhotoAlbum("Favorites", "Favorites", assets[:1])
+        self.album_list = [
+            album,
+            PhotoAlbum("Trip", "T1", assets[1:2]),
+            PhotoAlbumFolder("Old stuff", "F1", []),
+            # A Smart Album made in Photos on a Mac: a saved search, not a real album.
+            PhotoAlbum("Everything recent", "S1", assets),
+        ]
         self.assets = assets
         self.requires_2fa = True
         self.requires_2sa = False
@@ -42,8 +62,14 @@ class FakeService:
         self.code_requested = False
         self.photos = SimpleNamespace(
             all=SimpleNamespace(photos=assets),
-            albums=SimpleNamespace(
-                find=lambda n: album if n == "Favorites" else None,
+            albums=self.album_list,
+            _get_root_library=lambda: SimpleNamespace(
+                _fetch_album_records=lambda: [
+                    {"recordName": "T1", "fields": {"albumType": {"value": 0}}},
+                    {"recordName": "F1", "fields": {"albumType": {"value": 3}}},
+                    {"recordName": "S1", "fields": {"albumType": {"value": 6}}},
+                ],
+                refresh_albums=lambda: None,
             ),
         )
 
@@ -86,3 +112,13 @@ def test_2fa_code_with_spaces_and_fresh_code_after_failure(monkeypatch, tmp_path
     import pytest
     with pytest.raises(Exception):
         src.verify_2fa("12345")
+
+
+def test_not_in_any_album_skips_smart_albums_and_folders(monkeypatch, tmp_path):
+    monkeypatch.setattr(pyicloud, "PyiCloudService", FakeService)
+    src = ICloudSource(tmp_path)
+    src.login("me@example.com", "pw")
+    src.verify_2fa("123456")
+    assert src.all_album_item_ids() == {"a1"}
+    names = src.album_names()
+    assert "Trip" in names and "Old stuff" not in names and "Everything recent" not in names
