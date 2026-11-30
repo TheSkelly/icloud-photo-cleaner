@@ -396,13 +396,21 @@ async function tickAlbum() {
 }
 
 // ---------- AI search ----------
+function fmtEta(s) {
+  if (s < 90) return "1 minute";
+  if (s < 3600) return `${Math.round(s / 60)} minutes`;
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return `${h} hour${h > 1 ? "s" : ""}${m ? ` ${m} min` : ""}`;
+}
 let AI = null;
 async function refreshAI() {
   try { AI = await api("/api/ai"); } catch { return; }
   const j = AI.job;
   const running = j && j.state === "running";
   $("ai-status").textContent = running
-    ? `Analyzing… ${j.done.toLocaleString()} of ${j.total.toLocaleString()}`
+    ? `Analyzing… ${j.done.toLocaleString()} of ${j.total.toLocaleString()}` +
+      (j.eta_seconds != null ? ` · about ${fmtEta(j.eta_seconds)} left (${j.per_minute.toLocaleString()}/min)` : "") +
+      (j.notice ? ` · ${j.notice}` : "") + ". Search works on what's done so far."
     : (j && j.state === "error") ? `Analysis stopped: ${j.error}`
     : AI.analyzed ? `${AI.analyzed.toLocaleString()} of ${AI.images.toLocaleString()} photos analyzed`
     : "Photos need analyzing once before AI search works.";

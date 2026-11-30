@@ -79,7 +79,26 @@ class AppState:
         self.library = Library(source, cache)
         self.deleter = Deleter(self.library, self.home / "logs")
         key = hashlib.sha1(account.encode()).hexdigest()[:12]
-        self.ai = AIIndex(self.library, self.home / "ai" / f"{key}.json")
+        def load_image(item_id: str) -> bytes | None:
+            # Thumbnails already shown in the grid are on disk; only fetch the rest.
+            # Same folder as the /api/thumb endpoint uses.
+            if getattr(source, "is_demo", False):
+                return source.image_bytes(item_id)
+            thumbs = self.home / "thumbs" / hashlib.sha1(
+                (self.apple_id or "").encode()).hexdigest()[:10]
+            path = thumbs / thumb_cache_key(item_id)
+            if path.exists():
+                return path.read_bytes()
+            data = source.image_bytes(item_id)
+            if data:
+                try:
+                    thumbs.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                except OSError:
+                    pass
+            return data
+
+        self.ai = AIIndex(self.library, self.home / "ai" / f"{key}.json", load_image)
         self.library.ai = self.ai
 
     def reset(self) -> None:

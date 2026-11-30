@@ -202,3 +202,78 @@ def test_album_holding_whole_library_is_ignored_and_reported():
     shown = lib.filter(Filters(album="__no_album__"))
     assert 0 < len(shown) < len(lib.items)
     assert rep["in_any"] + len(shown) == len(lib.items)
+
+
+def until(cond, timeout=30.0):
+    import threading
+    pause = threading.Event()
+    end = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < end, "timed out"
+        pause.wait(0.01)
+
+
+def _demo_index(tmp_path):
+    from photocleaner.library import Library
+    from photocleaner.sources import DemoSource
+    lib = Library(DemoSource())
+    lib.start_scan()
+    until(lambda: lib.status()["state"] == "done")
+    return lib, ai_mod.AIIndex(lib, tmp_path / "ai.json")
+
+
+def test_analysis_runs_batches_side_by_side_and_retries_slowdowns(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr(ai_mod.time, "sleep", lambda s: None)  # skip backoff waits
+    lib, index = _demo_index(tmp_path)
+
+    class RateLimitError(Exception):
+        status_code = 429
+
+    lock, now, peak, calls = threading.Lock(), [0], [0], [0]
+
+    def tagger(images):
+        with lock:
+            calls[0] += 1
+            first = calls[0] == 1
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        try:
+            if first:
+                raise RateLimitError("slow down")
+            threading.Event().wait(0.05)
+            return ai_mod.demo_tagger(images)
+        finally:
+            with lock:
+                now[0] -= 1
+
+    ids = list(lib.items)
+    index.start(ids, tagger, "claude-haiku-5-5")
+    until(lambda: index.job["state"] != "running")
+    job = index.status()["job"]
+    assert job["state"] == "done", job
+    assert job["done"] == job["total"] > 0
+    assert peak[0] > 1  # more than one request at a time
+    assert len(index.tags) == job["total"] - job["failed"]
+    # Saved to disk, so a new run (or relaunch) skips everything already done.
+    again = ai_mod.AIIndex(lib, tmp_path / "ai.json")
+    assert again.pending(ids) == index.pending(ids) == []
+
+
+def test_bad_key_stops_analysis_right_away(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_mod.time, "sleep", lambda s: None)  # skip backoff waits
+    lib, index = _demo_index(tmp_path)
+
+    class AuthenticationError(Exception):
+        pass
+
+    calls = []
+
+    def tagger(images):
+        calls.append(1)
+        raise AuthenticationError("invalid x-api-key")
+
+    index.start(list(lib.items), tagger, "claude-opus-5-5")
+    until(lambda: index.job["state"] != "running")
+    assert index.job["state"] == "error"
+    assert len(calls) <= ai_mod.WORKERS + 1

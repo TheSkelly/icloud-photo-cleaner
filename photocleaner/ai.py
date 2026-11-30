@@ -27,6 +27,8 @@ MODELS = {
 }
 DEFAULT_MODEL = "claude-opus-5-5"
 BATCH = 12  # thumbnails per request
+WORKERS = 4  # requests to Claude at the same time
+FETCHERS = 8  # thumbnails downloaded from iCloud at the same time
 EST_IN_TOKENS_PER_PHOTO = 260  # thumbnail + share of the prompt
 EST_OUT_TOKENS_PER_PHOTO = 45
 KEYRING_SERVICE = "icloud-photo-cleaner"
@@ -152,10 +154,18 @@ def _mime(data: bytes) -> str:
     return "image/jpeg"
 
 
+class _Stop(Exception):
+    """A problem that more requests won't fix (bad key, no access)."""
+
+
 class AIIndex:
-    def __init__(self, library: Library, path: Path) -> None:
+    def __init__(self, library: Library, path: Path,
+                 image_loader: Callable[[str], bytes | None] | None = None) -> None:
         self.library = library
         self.path = path
+        # Gets a small JPEG for an item; the server passes one that reuses the
+        # thumbnails already saved on disk.
+        self.image_loader = image_loader or library.source.image_bytes
         self.tags: dict[str, dict] = {}
         self.job: dict[str, Any] | None = None
         self._cancel = threading.Event()
@@ -194,43 +204,100 @@ class AIIndex:
             todo = self.pending(ids)
             self._cancel.clear()
             self.job = {"state": "running", "total": len(todo), "done": 0,
-                        "failed": 0, "error": None, "model": model}
+                        "failed": 0, "error": None, "model": model,
+                        "started": time.time(), "notice": None}
         threading.Thread(target=self._run, args=(todo, tagger), daemon=True).start()
         return dict(self.job)
 
     def _run(self, todo: list[str], tagger) -> None:
+        """Several batches at once: thumbnails are fetched in parallel, and a
+        few requests to Claude run side by side. Tags are usable (and saved)
+        as each batch finishes, so stopping and starting again loses nothing."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
         job = self.job
         assert job is not None
-        try:
-            for start in range(0, len(todo), BATCH):
+        fetch_pool = ThreadPoolExecutor(max_workers=FETCHERS)
+        last_save = time.monotonic()
+        consecutive_failures = 0
+
+        def fetch(item_id: str) -> bytes | None:
+            try:
+                return self.image_loader(item_id)
+            except Exception:  # noqa: BLE001
+                return None
+
+        def do_batch(chunk: list[str]) -> tuple[int, int]:
+            if self._cancel.is_set():
+                return 0, 0
+            datas = list(fetch_pool.map(fetch, chunk))
+            pairs = [(i, d) for i, d in zip(chunk, datas) if d]
+            missing = len(chunk) - len(pairs)
+            if not pairs:
+                return len(chunk), missing
+            for attempt in range(6):
                 if self._cancel.is_set():
-                    job["state"] = "cancelled"
-                    self._save()
-                    return
-                chunk = todo[start: start + BATCH]
-                pairs = []
-                for item_id in chunk:
-                    try:
-                        data = self.library.source.image_bytes(item_id)
-                    except Exception:  # noqa: BLE001
-                        data = None
-                    if data:
-                        pairs.append((item_id, data))
-                    else:
-                        job["failed"] += 1
-                if pairs:
+                    return 0, 0
+                try:
                     results = tagger([d for _, d in pairs])
-                    for (item_id, _), res in zip(pairs, results):
-                        self.tags[item_id] = res
-                job["done"] += len(chunk)
-                if start // BATCH % 5 == 4:
-                    self._save()
-            self._save()
-            job["state"] = "done"
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    name = exc.__class__.__name__
+                    if name in ("AuthenticationError", "PermissionDeniedError", "NotFoundError"):
+                        raise _Stop(_friendly(exc)) from exc
+                    if name == "RateLimitError" or name == "OverloadedError" or \
+                            getattr(exc, "status_code", 0) in (429, 529):
+                        job["notice"] = "Anthropic asked us to slow down; continuing in a moment."
+                        time.sleep(min(60, 10 * (attempt + 1)))
+                        continue
+                    if attempt >= 1:
+                        raise
+                    time.sleep(3)
+            else:
+                raise RuntimeError("Anthropic kept asking us to slow down.")
+            job["notice"] = None
+            with self._lock:
+                # Swap in a new dict so searches reading the old one never see
+                # it change size mid-loop.
+                tags = dict(self.tags)
+                for (item_id, _), res in zip(pairs, results):
+                    tags[item_id] = res
+                self.tags = tags
+            return len(chunk), missing
+
+        try:
+            chunks = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
+            with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+                futures = [pool.submit(do_batch, c) for c in chunks]
+                for fut in as_completed(futures):
+                    try:
+                        done, missing = fut.result()
+                        consecutive_failures = 0
+                    except _Stop:
+                        self._cancel.set()
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        consecutive_failures += 1
+                        done, missing = BATCH, BATCH
+                        if consecutive_failures >= 5:
+                            self._cancel.set()
+                            raise RuntimeError(_friendly(exc)) from exc
+                    job["done"] += done
+                    job["failed"] += missing
+                    if time.monotonic() - last_save > 15:
+                        with self._lock:
+                            self._save()
+                        last_save = time.monotonic()
+            with self._lock:
+                self._save()
+            job["state"] = "cancelled" if self._cancel.is_set() else "done"
         except Exception as exc:  # noqa: BLE001
-            self._save()
+            with self._lock:
+                self._save()
             job["state"] = "error"
-            job["error"] = _friendly(exc)
+            job["error"] = str(exc) if isinstance(exc, (_Stop, RuntimeError)) else _friendly(exc)
+        finally:
+            fetch_pool.shutdown(wait=False, cancel_futures=True)
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -238,8 +305,13 @@ class AIIndex:
     def status(self) -> dict[str, Any]:
         analyzed = sum(1 for i in self.library.items if i in self.tags)
         images = sum(1 for i in self.library.items.values() if i.kind == "image")
-        return {"job": dict(self.job) if self.job else None,
-                "analyzed": analyzed, "images": images}
+        job = dict(self.job) if self.job else None
+        if job and job["state"] == "running" and job["done"]:
+            elapsed = time.time() - job["started"]
+            rate = job["done"] / max(elapsed, 1)
+            job["per_minute"] = round(rate * 60)
+            job["eta_seconds"] = round((job["total"] - job["done"]) / rate) if rate else None
+        return {"job": job, "analyzed": analyzed, "images": images}
 
     # ---- search --------------------------------------------------------
     def match(self, query: str) -> dict[str, float]:
