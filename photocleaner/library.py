@@ -193,6 +193,20 @@ class Library:
             self._any_album_cache = set(self.source.all_album_item_ids())
         return self._any_album_cache
 
+    def mark_added(self, name: str, ids: list[str]) -> None:
+        """Photos were just put in an album: update what we know right away,
+        so views like "Not in any album" change without a rescan."""
+        with self._lock:
+            extra = set(ids)
+            for i in ids:
+                item = self.items.get(i)
+                if item is not None and item.master_id:
+                    extra.add(item.master_id)
+            if name in self._album_cache:
+                self._album_cache[name] |= extra
+            if self._any_album_cache is not None:
+                self._any_album_cache |= extra
+
     def albums_changed(self, name: str | None = None) -> None:
         if name is not None:
             self._album_cache.pop(name, None)

@@ -152,3 +152,32 @@ def test_singular():
     assert ai_mod.singular("puppies") == "puppy"
     assert ai_mod.singular("glass") == "glass"
     assert ai_mod.singular("dogs") == "dog"
+
+
+def test_added_photos_leave_not_in_any_album_without_rescan(tmp_path):
+    from fastapi.testclient import TestClient
+    from photocleaner.server import create_app
+    import time
+    app = create_app(token="t", home=tmp_path)
+    c = TestClient(app); H = {"X-App-Token": "t"}
+    c.post("/api/demo", headers=H)
+    lib = app.state.app_state.library
+    for _ in range(200):
+        if lib.scan_state == "done":
+            break
+        time.sleep(0.01)
+    q = {"filters": {"album": "__no_album__"}}
+    before = c.post("/api/select", headers=H, json=q).json()["ids"]
+    pick = before[:5]
+    calls = []
+    real = app.state.app_state.source.all_album_item_ids
+    app.state.app_state.source.all_album_item_ids = lambda: calls.append(1) or real()
+    c.post("/api/albums/create", headers=H, json={"name": "Keepers"})
+    c.post("/api/albums/add", headers=H, json={"album": "Keepers", "ids": pick})
+    for _ in range(200):
+        if c.get("/api/albums/job", headers=H).json()["job"]["state"] != "running":
+            break
+        time.sleep(0.01)
+    after = c.post("/api/select", headers=H, json=q).json()["ids"]
+    assert len(after) == len(before) - 5 and not set(pick) & set(after)
+    assert not calls  # no full album reload needed

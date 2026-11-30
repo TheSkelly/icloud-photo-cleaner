@@ -359,7 +359,9 @@ async function tickAlbum() {
   if (job.state === "done") {
     $("alb-msg").textContent = `Done. ${(job.done - job.failed).toLocaleString()} item(s) are in “${job.album}”.` + (job.failed ? ` ${job.failed} couldn't be added.` : "");
     $("alb-go").hidden = true;
-    if ($("album").value === job.album) reload(true);
+    // Photos just added drop out of "Not in any album" (and show up in that album) right away.
+    S.selected.clear(); updateSel();
+    reload(true);
   } else err($("alb-error"), job.error || "Something went wrong.");
 }
 
