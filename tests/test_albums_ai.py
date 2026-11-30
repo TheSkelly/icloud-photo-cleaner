@@ -66,10 +66,18 @@ def test_ai_analyze_and_search_memes(c):
     state = client.get("/api/ai", headers=H).json()
     assert state["analyzed"] == state["images"]
     memes = client.get("/api/items", headers=H, params={"ai": "memes", "limit": 500}).json()
-    truth = {i for i, s in st.source._subjects.items() if s == "meme"}
-    assert memes["total"] == len(truth) > 0
+    tagged = {i for i, s in st.source._subjects.items() if s == "meme"}
+    from photocleaner.sources import looks_saved_from_app
+    saved = {i.id for i in st.library.items.values() if looks_saved_from_app(i)}
+    truth = tagged | saved
+    assert memes["total"] == len(truth) > len(tagged) > 0
     assert {i["id"] for i in memes["items"]} == truth
-    assert all("meme" in i["tags"] for i in memes["items"])
+    # Memes include videos saved from apps, not just analyzed pictures.
+    vids = [i for i in memes["items"] if i["kind"] == "movie"]
+    assert vids and all(i["saved"] and i["ext"] == "mp4" for i in vids)
+    assert all("meme" in (i.get("tags") or []) or i["saved"] for i in memes["items"])
+    # A camera video (MOV with a location) is never counted as a meme.
+    assert not any(i["ext"] == "mov" for i in memes["items"])
     # Second estimate: nothing left to analyze.
     assert client.post("/api/ai/estimate", headers=H, json={"filters": {}}).json()["count"] == 0
     # Results persist across sign-in.
@@ -308,3 +316,34 @@ def test_resume_never_reads_the_keychain(monkeypatch):
     monkeypatch.setattr(base, "get_password_from_keyring", lambda u: (_ for _ in ()).throw(AssertionError("keychain read")))
     sources._no_keychain()
     assert base.get_password_from_keyring("someone@example.com") is None
+
+
+def test_saved_from_app_guess():
+    from datetime import datetime, timezone
+    from photocleaner.sources import PhotoItem, looks_saved_from_app as saved
+    t = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    def it(name, w, h, kind="image", loc=None, sub=None):
+        return PhotoItem(id=name, filename=name, size=1, taken=t, added=t, width=w, height=h,
+                         kind=kind, has_location=loc, subtype=sub)
+    assert saved(it("IMG_1.MP4", 720, 1280, "movie"))            # TikTok/Instagram video
+    assert saved(it("IMG_2.JPG", 1080, 1350, loc=False))        # Instagram picture
+    assert saved(it("IMG_3.PNG", 1080, 1080, loc=False, sub=0))  # saved PNG, not a screenshot
+    assert saved(it("FB_IMG_123.jpg", 4000, 3000, loc=True))    # named by the app
+    assert saved(it("IMG_4.GIF", 480, 270))
+    assert not saved(it("IMG_5.HEIC", 4032, 3024, loc=False))   # camera photo
+    assert not saved(it("IMG_6.JPG", 4032, 3024, loc=False))    # big camera JPG
+    assert not saved(it("IMG_7.JPG", 1080, 1350, loc=None))     # unknown: don't guess
+    assert not saved(it("IMG_8.MOV", 1920, 1080, "movie", loc=False))  # camera video
+    assert not saved(it("IMG_9.PNG", 1179, 2556, loc=False, sub=3))    # screenshot
+    assert not saved(it("IMG_10.JPG", 1080, 1350, loc=True))     # has a location
+
+
+def test_local_tags_from_labels_and_text():
+    out = ai_mod._local_tags([("canine", 0.9), ("grass", 0.5)], ["SUBTOTAL 12.00", "TAX 1.00", "TOTAL 13.00"])
+    assert {"dog", "canine", "grass", "text", "receipt"} <= set(out["tags"])
+    assert "SUBTOTAL" in out["text"] and out["caption"].startswith("canine, grass")
+    idx = ai_mod.AIIndex.__new__(ai_mod.AIIndex)
+    idx.tags = {"a": out, "b": ai_mod._local_tags([("sky", 0.8)], [])}
+    assert set(idx.match("dog")) == {"a"} and set(idx.match("subtotal")) == {"a"}
+    assert ai_mod.AIIndex.estimate(5000, ai_mod.LOCAL_MODEL) == 0.0

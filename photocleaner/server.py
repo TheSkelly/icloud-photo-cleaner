@@ -18,7 +18,8 @@ from fastapi.staticfiles import StaticFiles
 
 import threading
 
-from .ai import DEFAULT_MODEL, MODELS, AIIndex, KeyStore, claude_tagger, demo_tagger
+from .ai import (LOCAL_MODEL, AIIndex, KeyStore, available_models, claude_tagger,
+                 default_model, demo_tagger, vision_tagger)
 from .deleter import Deleter, DeleteError
 from .updater import Updater, cleanup_previous
 from .library import Filters, Library
@@ -147,7 +148,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         setup_logging(st.home)
         threading.Thread(target=st.try_resume, daemon=True).start()
     st.keys = KeyStore(st.home)
-    st.model = DEFAULT_MODEL
+    st.model = default_model()
     app = FastAPI(title="iCloud Photo Cleaner", docs_url=None, redoc_url=None)
     app.state.token = token
     updater = Updater()
@@ -432,9 +433,10 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         lib()
         return {
             "has_key": st.source.is_demo or bool(st.keys.get()),
+            "local": st.model == LOCAL_MODEL,
             "demo": st.source.is_demo,
             "model": st.model,
-            "models": [{"id": k, "label": v[0]} for k, v in MODELS.items()],
+            "models": [{"id": k, "label": v[0]} for k, v in available_models().items()],
             **st.ai.status(),
         }
 
@@ -453,7 +455,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     @app.post("/api/ai/model")
     def ai_model(body: dict = Body(...)):
         model = body.get("model")
-        if model not in MODELS:
+        if model not in available_models():
             raise HTTPException(400, "Unknown model")
         st.model = model
         return ai_state()
@@ -462,9 +464,10 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     def ai_estimate(body: dict = Body(...)):
         library = lib()
         f = Filters.from_query({**(body.get("filters") or {}), "ai": ""})
-        todo = st.ai.pending(library.ids_matching(f))
+        todo = st.ai.pending(library.ids_matching(f), videos=st.model == LOCAL_MODEL)
         return {"count": len(todo), "cost": round(st.ai.estimate(len(todo), st.model), 2),
-                "model": st.model, "label": MODELS[st.model][0]}
+                "model": st.model, "label": available_models()[st.model][0],
+                "local": st.model == LOCAL_MODEL}
 
     @app.post("/api/ai/analyze")
     def ai_analyze(body: dict = Body(...)):
@@ -473,6 +476,8 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         ids = library.ids_matching(f)
         if st.source.is_demo:
             tagger = demo_tagger
+        elif st.model == LOCAL_MODEL:
+            tagger = vision_tagger()
         else:
             key = st.keys.get()
             if not key:

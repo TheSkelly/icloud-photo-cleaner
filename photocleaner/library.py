@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable
 
-from .sources import PhotoItem, SourceError
+from .sources import PhotoItem, SourceError, looks_saved_from_app
 
 SORTS = {
     "taken_desc": (lambda i: i.taken, True),
@@ -60,7 +60,16 @@ class Filters:
 
 
 def looks_like_screenshot(item: PhotoItem) -> bool:
+    if item.subtype is not None:
+        return item.subtype == 3
     return item.kind == "image" and item.filename.lower().endswith(".png")
+
+
+MEME_WORDS = {"meme", "memes", "funny", "reaction", "reactions"}
+
+
+def wants_memes(query: str) -> bool:
+    return bool(MEME_WORDS & set(query.lower().replace(",", " ").split()))
 
 
 def duplicate_key(item: PhotoItem) -> tuple:
@@ -154,6 +163,7 @@ class Library:
                     width=r.get("width"), height=r.get("height"),
                     kind=r["kind"], live=r.get("live", False),
                     master_id=r.get("master_id"),
+                    has_location=r.get("has_location"), subtype=r.get("subtype"),
                 )
             return out or None
         except Exception:  # noqa: BLE001 - a bad cache just means a normal scan
@@ -169,6 +179,7 @@ class Library:
                     "taken": i.taken.isoformat(), "added": i.added.isoformat(),
                     "width": i.width, "height": i.height, "kind": i.kind,
                     "live": i.live, "master_id": i.master_id,
+                    "has_location": i.has_location, "subtype": i.subtype,
                 } for i in self.items.values()]
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.cache_path.with_suffix(".tmp")
@@ -316,6 +327,8 @@ class Library:
             items = [i for i in items if i.live]
         elif f.kind == "screenshot":
             items = [i for i in items if looks_like_screenshot(i)]
+        elif f.kind == "saved":
+            items = [i for i in items if looks_saved_from_app(i)]
         if f.date_from:
             start = _parse_day(f.date_from)
             items = [i for i in items if i.taken.date() >= start]
@@ -335,7 +348,12 @@ class Library:
             items = [i for i in items if i.id in dups]
         if f.ai:
             hits = self.ai.match(f.ai) if self.ai else {}
-            items = [i for i in items if i.id in hits]
+            if wants_memes(f.ai):
+                # Memes also means pictures and videos saved from social media
+                # apps, analyzed or not.
+                items = [i for i in items if i.id in hits or looks_saved_from_app(i)]
+            else:
+                items = [i for i in items if i.id in hits]
         return list(items)
 
     def query(self, f: Filters, sort: str, offset: int, limit: int) -> dict[str, Any]:

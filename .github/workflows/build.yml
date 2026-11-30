@@ -68,10 +68,13 @@ jobs:
           --collect-all fido2
           --collect-data certifi
           --collect-submodules webview
+          --collect-submodules Vision
+          --hidden-import Vision --hidden-import Foundation --hidden-import objc
           run.py
       - name: Smoke test the built app
         run: |
-          "dist/iCloud Photo Cleaner.app/Contents/MacOS/iCloud Photo Cleaner" --self-test
+          python -c "from PIL import Image, ImageDraw, ImageFont; im = Image.new('RGB', (360, 360), 'white'); d = ImageDraw.Draw(im); f = ImageFont.load_default(size=48); d.text((20, 140), 'HELLO MEME', fill='black', font=f); im.save('vision-test.jpg')"
+          PHOTOCLEANER_VISION_IMAGE="$PWD/vision-test.jpg" "dist/iCloud Photo Cleaner.app/Contents/MacOS/iCloud Photo Cleaner" --self-test
           "dist/iCloud Photo Cleaner.app/Contents/MacOS/iCloud Photo Cleaner" --no-browser --port 8765 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8765/ >/dev/null && echo "app is up" && break; sleep 1; done
           curl -sf http://127.0.0.1:8765/ >/dev/null

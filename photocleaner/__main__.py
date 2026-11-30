@@ -60,6 +60,16 @@ def self_test() -> None:
             pass
     import requests
     requests.get("https://www.icloud.com/", timeout=15)
+    import sys
+    if sys.platform == "darwin":
+        # The free on-device analysis must work in the built app.
+        from .ai import vision_available, vision_tagger
+        assert vision_available(), "Apple Vision framework not bundled"
+        sample = os.environ.get("PHOTOCLEANER_VISION_IMAGE")
+        if sample:
+            out = vision_tagger()([Path(sample).read_bytes()])[0]
+            print("vision:", out, flush=True)
+            assert "hello" in out["text"].lower(), out
     print("self-test ok", flush=True)
 
 

@@ -88,6 +88,7 @@
           <button data-view="no_album"><span>Not in any album</span><b id="n-no_album"></b></button>
           <button data-view="screenshot"><span>Screenshots</span><b id="n-screenshot"></b></button>
           <button data-view="movie"><span>Videos</span><b id="n-movie"></b></button>
+          <button data-view="saved" title="Pictures and videos saved from social media, Safari or Messages, not taken with the camera"><span>Saved from apps</span><b id="n-saved"></b></button>
           <button data-view="dups"><span>Likely duplicates</span><b id="n-dups"></b></button>
           <button data-view="large"><span>Large files (25 MB+)</span><b id="n-large"></b></button>
         </nav>
@@ -218,14 +219,15 @@
 
   <!-- AI settings / analyze -->
   <dialog id="dlg-ai">
-    <h2>Analyze photos with Claude</h2>
-    <p class="muted small">Claude looks at a small thumbnail of each photo once and tags it (meme, receipt, dog, screenshot and so on). After that, AI search is instant and free. Only thumbnails are sent to Anthropic, and only when you press Start. Videos are skipped.</p>
+    <h2>Analyze photos for search</h2>
+    <p class="muted small">Each photo is looked at once and tagged (dog, receipt, text, beach and so on), and any text in it is read. After that, search is instant.</p>
+    <label>How <select id="ai-model"></select></label>
+    <p id="ai-how" class="muted small"></p>
     <div id="ai-key-wrap">
       <label>Anthropic API key <input id="ai-key" type="password" placeholder="sk-ant-…" autocomplete="off"></label>
       <p class="muted small">Get one at console.anthropic.com. It's saved on this computer in a private file only you can read, so you only enter it once.</p>
     </div>
     <p id="ai-key-ok" class="small" hidden>API key saved. <button id="ai-key-clear" class="ghost small">Remove key</button></p>
-    <label>Model <select id="ai-model"></select></label>
     <p id="ai-est"></p>
     <p id="ai-error" class="error" hidden></p>
     <div class="actions">

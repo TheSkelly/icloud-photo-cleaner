@@ -4,3 +4,4 @@ uvicorn>=0.30
 anthropic>=2.0
 keyring>=25
 pywebview>=5.0; sys_platform == "darwin" or sys_platform == "win32"
+pyobjc-framework-Vision>=10.0; sys_platform == "darwin"

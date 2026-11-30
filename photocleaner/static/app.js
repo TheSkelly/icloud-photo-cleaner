@@ -178,6 +178,7 @@ const VIEWS = {
   no_album: { title: "Not in any album", f: { album: "__no_album__" } },
   screenshot: { title: "Screenshots", f: { kind: "screenshot" } },
   movie: { title: "Videos", f: { kind: "movie" } },
+  saved: { title: "Saved from apps", f: { kind: "saved" } },
   dups: { title: "Likely duplicates", f: { duplicates_only: "1" } },
   large: { title: "Large files", f: { min_mb: "25" } },
 };
@@ -480,12 +481,19 @@ async function refreshAI() {
   else if (j && j.state === "done" && S.filters.ai && !refreshAI.reloaded) { refreshAI.reloaded = true; reload(true); }
 }
 $("ai-stop").onclick = async () => { await api("/api/ai/cancel", { body: {} }); refreshAI(); };
+function paintAIHow() {
+  const local = $("ai-model").value === "on-device";
+  $("ai-key-wrap").hidden = AI.has_key || AI.demo || local;
+  $("ai-key-ok").hidden = !AI.has_key || AI.demo || local;
+  $("ai-how").textContent = AI.demo ? "The demo uses a pretend AI."
+    : local ? "Runs on this Mac with Apple's built-in recognition, the same kind the Photos app uses. Free, private (nothing is sent anywhere), and it reads text in memes and screenshots. Videos are included using their preview frame."
+    : "Sends a small thumbnail of each photo to Claude (Anthropic). Usually a little more accurate, but it costs money on your Anthropic account. Videos are skipped to keep the cost down.";
+}
 $("ai-open").onclick = async () => {
   await refreshAI();
-  $("ai-key-wrap").hidden = AI.has_key || AI.demo;
-  $("ai-key-ok").hidden = !AI.has_key || AI.demo;
   $("ai-model").innerHTML = AI.models.map((m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`).join("");
   $("ai-model").value = AI.model; $("ai-model").disabled = AI.demo;
+  paintAIHow();
   $("ai-key").value = ""; err($("ai-error"));
   await estimate();
   $("dlg-ai").showModal();
@@ -495,19 +503,21 @@ async function estimate() {
   const e = await api("/api/ai/estimate", { body: { filters } });
   $("ai-est").innerHTML = AI.demo
     ? `${e.count.toLocaleString()} demo photos to analyze. The demo uses a fake AI, so it's free.`
+    : e.count && e.local
+      ? `<b>${e.count.toLocaleString()}</b> photos and videos not analyzed yet (matching your current filters). <b>Free.</b>`
     : e.count
       ? `<b>${e.count.toLocaleString()}</b> photos not analyzed yet (matching your current filters). Estimated cost with ${escapeHtml(e.label)}: <b>about $${e.cost.toFixed(2)}</b>, billed to your Anthropic account.`
       : "Every photo matching your current filters is already analyzed.";
   $("ai-go").disabled = e.count === 0;
 }
-$("ai-model").onchange = async () => { await api("/api/ai/model", { body: { model: $("ai-model").value } }); AI.model = $("ai-model").value; estimate(); };
-$("ai-key-clear").onclick = async () => { await api("/api/ai/key", { body: { key: "" } }); AI.has_key = false; $("ai-key-wrap").hidden = false; $("ai-key-ok").hidden = true; };
+$("ai-model").onchange = async () => { const r = await api("/api/ai/model", { body: { model: $("ai-model").value } }); AI.model = r.model; AI.local = r.local; paintAIHow(); estimate(); };
+$("ai-key-clear").onclick = async () => { await api("/api/ai/key", { body: { key: "" } }); AI.has_key = false; paintAIHow(); };
 $("ai-cancel").onclick = () => $("dlg-ai").close();
 $("ai-go").onclick = async () => {
   err($("ai-error"));
   try {
     const key = $("ai-key").value.trim();
-    if (!AI.has_key && !AI.demo) {
+    if (!AI.has_key && !AI.demo && !AI.local) {
       if (!key) return err($("ai-error"), "Paste your Anthropic API key first.");
       await api("/api/ai/key", { body: { key } });
     }

@@ -12,17 +12,20 @@ It runs entirely on your own computer. It opens in your web browser at a private
 - Finds likely duplicates (same size, dimensions and capture time) and can select every extra copy while keeping one
 - Selects in bulk: click, Shift+click for a range, or "Select all matching" for everything the filters show
 - **Albums:** creates new iCloud albums and adds the selected photos to them. Albums show up in Photos on all your devices; photos stay in your library and take no extra space.
-- **AI search:** Claude looks at a small thumbnail of each photo once and tags it (meme, receipt, screenshot, dog, beach, blurry, accidental and so on). Then you can search for things like "memes" or "receipts", combine that with the other filters, and select, album or delete the results.
+- **AI search:** each photo is looked at once and tagged (dog, receipt, screenshot, beach and so on), and any text in it is read. Then search for "dogs", "receipts" or words from a meme, combine that with the other filters, and select, album or delete the results. On a Mac this runs for free on your computer with Apple's built-in recognition; Claude is an optional paid alternative.
+- **Memes:** searching "memes" also brings up every picture and video saved from social media or other apps (TikTok and Instagram videos, saved images), even before analysis. There's also a **Saved from apps** quick view. It's a best guess from the file type, size and whether it has a location, since iCloud doesn't record which app saved a file.
 - Deletes in bulk, with several layers of protection (below)
 
 ## AI search setup
 
-1. Get an API key at [console.anthropic.com](https://console.anthropic.com). Usage is billed to that account.
-2. Click **Analyze photos…**, paste the key and pick a model. The key is saved in a private file in the app's folder (only you can read it), so the app never has to ask the Mac Keychain, which made macOS ask for your password over and over.
-3. The dialog shows how many photos will be analyzed and the estimated cost before you start. Rough costs per 10,000 photos: Claude Opus 5.5 about $19, Claude Sonnet 5.5 about $10, Claude Haiku 5.5 about $0.50.
-4. Each photo is analyzed once; results are saved on your computer, so searching afterwards is free. Tip: set filters first (for example only Screenshots) to analyze just those.
+**On a Mac (free):** click **Analyze photos…** and Start. "On this Mac, free" is chosen by default. Nothing is sent anywhere, and videos are included using their preview frame.
 
-Only small thumbnails are sent to Anthropic, and only when you press Start. Videos are skipped.
+**With Claude (paid, optional, also works on Windows):**
+1. Get an API key at [console.anthropic.com](https://console.anthropic.com). Usage is billed to that account.
+2. In **Analyze photos…**, pick a Claude model and paste the key. It's saved in a private file in the app's folder (only you can read it).
+3. The dialog shows the estimated cost before you start. Rough costs per 10,000 photos: Claude Opus 5.5 about $19, Sonnet 5.5 about $10, Haiku 5.5 about $0.50. Only small thumbnails are sent, and videos are skipped.
+
+Each photo is analyzed once and results are saved on your computer, so searching afterwards is free.
 
 ## Safety
 

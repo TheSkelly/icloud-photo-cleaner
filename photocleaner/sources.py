@@ -52,6 +52,10 @@ class PhotoItem:
     live: bool = False
     raw: Any = field(default=None, repr=False, compare=False)
     master_id: str | None = field(default=None, repr=False, compare=False)
+    # From iCloud's record: whether it has a location, and Apple's subtype
+    # (3 = screenshot). None when unknown (older saved copy, demo).
+    has_location: bool | None = field(default=None, compare=False)
+    subtype: int | None = field(default=None, compare=False)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +69,7 @@ class PhotoItem:
             "kind": self.kind,
             "live": self.live,
             "ext": Path(self.filename).suffix.lower().lstrip("."),
+            "saved": looks_saved_from_app(self),
         }
 
 
@@ -112,6 +117,55 @@ def explain_icloud_error(exc: Exception) -> str:
     else:
         msg = "Sign-in failed with an unexpected error."
     return f"{msg} (Details: {name}: {detail})" if detail else f"{msg} ({name})"
+
+
+def _record_hints(asset: Any) -> tuple[bool | None, int | None]:
+    """Location present? and Apple's subtype, read from the iCloud record."""
+    try:
+        from pyicloud.services.photos.mappers import record_field_value
+        rec = asset.asset_record
+        loc = record_field_value(rec, "locationEnc")
+        sub = record_field_value(rec, "assetSubtypeV2")
+        return bool(loc), (int(sub) if sub is not None else None)
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+# Sizes iPhone and most phone cameras record at (long side, in pixels).
+CAMERA_PHOTO_LONG = 2400   # camera photos are bigger than this
+CAMERA_VIDEO_LONG = {1280, 1920, 3840, 4096}
+SAVED_NAME_HINTS = ("fb_img", "received_", "snapchat", "tiktok",
+                    "instagram", "insta", "reddit", "twitter", "whatsapp", "telegram",
+                    "pinterest", "download", "imgur", "giphy", "meme")
+
+
+def looks_saved_from_app(item: "PhotoItem") -> bool:
+    """A best guess at "saved from an app or the web" (social media, Safari,
+    Messages) rather than taken with the camera. Camera shots are HEIC/MOV or
+    large JPGs, usually with a location; saved ones are JPG/PNG/GIF/MP4 at
+    web sizes, with no location."""
+    name = item.filename.lower()
+    if any(h in name for h in SAVED_NAME_HINTS):
+        return True
+    ext = Path(name).suffix.lstrip(".")
+    if item.subtype == 3:  # Apple says it's a screenshot
+        return False
+    if item.has_location:
+        return False
+    long_side = max(item.width or 0, item.height or 0)
+    if item.kind == "movie":
+        if ext in ("mp4", "m4v", "webm", "gif"):
+            return True
+        return item.has_location is False and ext == "mov" and 0 < long_side and long_side not in CAMERA_VIDEO_LONG
+    if ext in ("gif", "webp"):
+        return True
+    if ext == "png":
+        # Without Apple's subtype we can't tell a PNG screenshot from a saved
+        # image, so only count it when we know it isn't a screenshot.
+        return item.subtype is not None
+    if ext in ("jpg", "jpeg"):
+        return 0 < long_side <= CAMERA_PHOTO_LONG and item.has_location is False
+    return False
 
 
 def _no_keychain() -> None:
@@ -337,6 +391,7 @@ class ICloudSource:
     @staticmethod
     def _to_item(asset: Any) -> PhotoItem:
         w, h = asset.dimensions
+        has_location, subtype = _record_hints(asset)
         return PhotoItem(
             id=asset.id,
             filename=asset.filename,
@@ -348,6 +403,7 @@ class ICloudSource:
             kind=asset.item_type,
             live=bool(asset.is_live_photo),
             master_id=getattr(asset, "master_id", None),
+            has_location=has_location, subtype=subtype,
         )
 
     @staticmethod
@@ -596,6 +652,13 @@ class DemoSource:
                 albums["Favorites"].add(item.id)
             if taken.year == 2023 and taken.month in (7, 8):
                 albums["Vacation 2023"].add(item.id)
+            # Where iCloud would know: camera shots have a location; saved
+            # pictures and videos (memes, TikToks) don't.
+            item.subtype = 3 if self._subjects.get(item.id) == "screenshot" else 0
+            item.has_location = ext in ("HEIC", "JPG", "MOV")
+            if kind == "movie" and i % 4 == 0:  # a video saved from an app
+                item.filename = f"IMG_{1000 + i}.MP4"
+                item.width, item.height, item.has_location = 720, 1280, False
             if self.rng.random() < 0.08:
                 albums["Family"].add(item.id)
             if ext == "JPG" and self.rng.random() < 0.1:

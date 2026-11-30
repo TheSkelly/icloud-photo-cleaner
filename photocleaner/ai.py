@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -25,7 +26,34 @@ MODELS = {
     "claude-sonnet-5-5": ("Claude Sonnet 5.5 (balanced)", 2.00, 10.00),
     "claude-haiku-5-5": ("Claude Haiku 5.5 (cheapest)", 0.10, 0.50),
 }
-DEFAULT_MODEL = "claude-opus-5-5"
+# Free option: Apple's own image recognition and text reading (the same
+# engine the Photos app uses), run on this Mac. Nothing is sent anywhere.
+LOCAL_MODEL = "on-device"
+LOCAL_LABEL = "On this Mac, free (Apple's built-in recognition)"
+
+
+def vision_available() -> bool:
+    if sys.platform != "darwin":
+        return False
+    try:
+        import Vision  # noqa: F401
+        return hasattr(Vision, "VNRecognizeTextRequest") and hasattr(Vision, "VNClassifyImageRequest")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def available_models() -> dict[str, tuple[str, float, float]]:
+    out = {LOCAL_MODEL: (LOCAL_LABEL, 0.0, 0.0)} if vision_available() else {}
+    out.update(MODELS)
+    return out
+
+
+def default_model() -> str:
+    # Free when we can; otherwise the cheapest Claude model.
+    return LOCAL_MODEL if vision_available() else "claude-haiku-5-5"
+
+
+DEFAULT_MODEL = "claude-haiku-5-5"
 BATCH = 12  # thumbnails per request
 WORKERS = 4  # requests to Claude at the same time
 FETCHERS = 8  # thumbnails downloaded from iCloud at the same time
@@ -224,12 +252,17 @@ class AIIndex:
         tmp.replace(self.path)
 
     # ---- cost ----------------------------------------------------------
-    def pending(self, ids: list[str]) -> list[str]:
+    def pending(self, ids: list[str], videos: bool = False) -> list[str]:
+        """Items not analyzed yet. Videos are included (using their preview
+        frame) only for the free on-device engine, to keep Claude costs down."""
+        kinds = ("image", "movie") if videos else ("image",)
         return [i for i in ids if i not in self.tags
-                and i in self.library.items and self.library.items[i].kind == "image"]
+                and i in self.library.items and self.library.items[i].kind in kinds]
 
     @staticmethod
     def estimate(count: int, model: str) -> float:
+        if model == LOCAL_MODEL:
+            return 0.0
         _, cin, cout = MODELS[model]
         return count * (EST_IN_TOKENS_PER_PHOTO * cin + EST_OUT_TOKENS_PER_PHOTO * cout) / 1e6
 
@@ -239,7 +272,7 @@ class AIIndex:
         with self._lock:
             if self.job and self.job["state"] == "running":
                 raise RuntimeError("Analysis is already running.")
-            todo = self.pending(ids)
+            todo = self.pending(ids, videos=model == LOCAL_MODEL)
             self._cancel.clear()
             self.job = {"state": "running", "total": len(todo), "done": 0,
                         "failed": 0, "error": None, "model": model,
@@ -341,7 +374,8 @@ class AIIndex:
         self._cancel.set()
 
     def status(self) -> dict[str, Any]:
-        analyzed = sum(1 for i in self.library.items if i in self.tags)
+        analyzed = sum(1 for i, it in self.library.items.items()
+                       if i in self.tags and it.kind == "image")
         images = sum(1 for i in self.library.items.values() if i.kind == "image")
         job = dict(self.job) if self.job else None
         if job and job["state"] == "running" and job["done"]:
@@ -361,7 +395,7 @@ class AIIndex:
         for item_id, t in self.tags.items():
             tagset = {singular(x) for x in t.get("tags", [])}
             tagwords = {w for x in tagset for w in _words(x)}
-            cap = set(_words(t.get("caption", "")))
+            cap = set(_words(t.get("caption", ""))) | set(_words(t.get("text", "")))
             score = 0.0
             for term in terms:
                 if term in tagset or term in tagwords:
@@ -374,6 +408,77 @@ class AIIndex:
             if score:
                 hits[item_id] = score
         return hits
+
+
+# Apple's labels that mean the same as words people search for.
+LABEL_ALIASES = {
+    "canine": "dog", "puppy": "dog", "feline": "cat", "kitten": "cat",
+    "adult": "people", "child": "people", "people": "people", "crowd": "people",
+    "sunset_sunrise": "sunset", "foodpie": "food", "structure": "building",
+    "document": "document", "screenshot": "screenshot", "receipt": "receipt",
+}
+RECEIPT_WORDS = {"total", "subtotal", "tax", "receipt", "change", "cash", "visa",
+                 "mastercard", "amount", "balance", "qty", "invoice"}
+
+
+def vision_tagger() -> Callable[[list[bytes]], list[dict]]:
+    """Tags images on this Mac with Apple's Vision framework: what's in the
+    picture (about 1,300 kinds of things) and any text in it. Free and private."""
+    import objc
+    import Vision
+    from Foundation import NSData
+
+    def one(data: bytes) -> dict:
+        with objc.autorelease_pool():
+            ns = NSData.dataWithBytes_length_(data, len(data))
+            handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(ns, None)
+            classify = Vision.VNClassifyImageRequest.alloc().init()
+            ocr = Vision.VNRecognizeTextRequest.alloc().init()
+            ocr.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+            ocr.setUsesLanguageCorrection_(True)
+            ok = handler.performRequests_error_([classify, ocr], None)
+            if isinstance(ok, tuple):
+                ok = ok[0]
+            if not ok:
+                return {"caption": "", "tags": ["not-analyzed"]}
+            labels = [(str(o.identifier()), float(o.confidence()))
+                      for o in (classify.results() or []) if float(o.confidence()) >= 0.3]
+            labels.sort(key=lambda x: -x[1])
+            lines = []
+            for o in (ocr.results() or []):
+                cands = o.topCandidates_(1)
+                if cands and len(cands):
+                    lines.append(str(cands[0].string()))
+        return _local_tags(labels[:10], lines)
+
+    def tag(images: list[bytes]) -> list[dict]:
+        return [one(d) for d in images]
+
+    return tag
+
+
+def _local_tags(labels: list[tuple[str, float]], lines: list[str]) -> dict:
+    tags: set[str] = set()
+    for ident, _ in labels:
+        tags.add(ident.replace("_", " "))
+        if ident in LABEL_ALIASES:
+            tags.add(LABEL_ALIASES[ident])
+        for w in ident.split("_"):
+            if w in LABEL_ALIASES:
+                tags.add(LABEL_ALIASES[w])
+    text = " ".join(lines).strip()
+    words = _words(text)
+    if len(words) >= 3:
+        tags.add("text")
+    if len(RECEIPT_WORDS & set(words)) >= 2:
+        tags.add("receipt")
+    if len(words) >= 40:
+        tags.add("document")
+    nice = [i.replace("_", " ") for i, _ in labels[:3]]
+    caption = ", ".join(nice)
+    if words:
+        caption += (" with text: " if caption else "Text: ") + "“" + " ".join(text.split()[:12]) + "”"
+    return {"caption": caption, "tags": sorted(tags) or ["nothing-recognized"], "text": text[:600]}
 
 
 def _friendly(exc: Exception) -> str:
