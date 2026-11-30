@@ -84,6 +84,7 @@ class Library:
         self.scan_total: int | None = None
         self._album_cache: dict[str, set[str]] = {}
         self._any_album_cache: set[str] | None = None
+        self._album_report: list[dict[str, Any]] | None = None
         self._lock = threading.RLock()
         self._dup_groups: dict[str, list[str]] | None = None
         self.ai: Any = None  # AIIndex, attached by the server
@@ -107,6 +108,7 @@ class Library:
                 self.from_cache = False
             self._album_cache = {}
             self._any_album_cache = None
+            self._album_report = None
             self._dup_groups = None
         threading.Thread(target=self._scan, daemon=True).start()
 
@@ -186,12 +188,57 @@ class Library:
         }
 
     # ---- albums --------------------------------------------------------
+    # An "album" that seems to hold nearly the whole library is almost
+    # certainly not a hand-made album (a Smart Album, or a view iCloud reports
+    # oddly). Counting it would make "Not in any album" empty, so skip it and
+    # say so in the album report.
+    WHOLE_LIBRARY_SHARE = 0.9
+    WHOLE_LIBRARY_MIN = 200
+
     def ids_in_any_album(self) -> set[str]:
-        """Every item that is in at least one of your own albums.
+        """Library item ids that are in at least one of your own albums.
         Apple's automatic albums (Favorites, Screenshots, Videos...) don't count."""
         if self._any_album_cache is None:
-            self._any_album_cache = set(self.source.all_album_item_ids())
-        return self._any_album_cache
+            self._build_album_report()
+        return self._any_album_cache  # type: ignore[return-value]
+
+    def album_report(self) -> dict[str, Any]:
+        if self._album_report is None:
+            self._build_album_report()
+        with self._lock:
+            return {
+                "albums": list(self._album_report or []),
+                "in_any": len(self._any_album_cache or ()),
+                "library": len(self.items),
+            }
+
+    def _build_album_report(self) -> None:
+        with self._lock:
+            items = list(self.items.values())
+        by_any_id: dict[str, str] = {}
+        for it in items:
+            by_any_id[it.id] = it.id
+            if it.master_id:
+                by_any_id.setdefault(it.master_id, it.id)
+        n = len(items)
+        report: list[dict[str, Any]] = []
+        union: set[str] = set()
+        if hasattr(self.source, "album_membership"):
+            membership = self.source.album_membership()
+        else:
+            membership = [("albums", set(self.source.all_album_item_ids()))]
+        for name, ids in membership:
+            matched = {by_any_id[i] for i in ids if i in by_any_id}
+            skipped = (n >= self.WHOLE_LIBRARY_MIN
+                       and len(matched) >= self.WHOLE_LIBRARY_SHARE * n)
+            report.append({"name": name, "photos": len(matched),
+                           "reported": len(ids), "skipped": skipped})
+            if not skipped:
+                union |= matched
+        report.sort(key=lambda r: -r["photos"])
+        with self._lock:
+            self._album_report = report
+            self._any_album_cache = union
 
     def mark_added(self, name: str, ids: list[str]) -> None:
         """Photos were just put in an album: update what we know right away,
@@ -205,12 +252,17 @@ class Library:
             if name in self._album_cache:
                 self._album_cache[name] |= extra
             if self._any_album_cache is not None:
-                self._any_album_cache |= extra
+                self._any_album_cache |= {i for i in ids if i in self.items}
+            for row in self._album_report or []:
+                if row["name"] == name:
+                    row["photos"] += len(ids)
+                    break
 
     def albums_changed(self, name: str | None = None) -> None:
         if name is not None:
             self._album_cache.pop(name, None)
         self._any_album_cache = None
+        self._album_report = None
 
     def album_ids(self, name: str) -> set[str]:
         if name not in self._album_cache:
@@ -252,8 +304,7 @@ class Library:
             items: Iterable[PhotoItem] = list(self.items.values())
         if f.album == NO_ALBUM:
             ids = self.ids_in_any_album()
-            items = [i for i in items if i.id not in ids
-                     and (i.master_id is None or i.master_id not in ids)]
+            items = [i for i in items if i.id not in ids]
         elif f.album:
             ids = self.album_ids(f.album)
             items = [i for i in items if i.id in ids]

@@ -116,3 +116,7 @@ button.link { background: none; border: none; padding: 0; color: var(--accent, #
 .switch.safe { color: #2e7d32; background: rgba(46,125,50,.1); }
 .switch.live { color: #fff; background: #c62828; }
 .switch.live .track { background: rgba(255,255,255,.35); }
+
+#album-note { margin: -4px 0 12px; line-height: 1.4; }
+#album-note ul { margin: 6px 0 0; padding-left: 18px; }
+#more .small { color: inherit; opacity: .8; }

@@ -350,6 +350,10 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         return {"ok": True}
 
     # ---- albums --------------------------------------------------------
+    @app.get("/api/albums/report")
+    def album_report():
+        return lib().album_report()
+
     @app.post("/api/albums/create")
     def album_create(body: dict = Body(...)):
         lib()

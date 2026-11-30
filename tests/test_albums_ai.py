@@ -181,3 +181,24 @@ def test_added_photos_leave_not_in_any_album_without_rescan(tmp_path):
     after = c.post("/api/select", headers=H, json=q).json()["ids"]
     assert len(after) == len(before) - 5 and not set(pick) & set(after)
     assert not calls  # no full album reload needed
+
+
+def test_album_holding_whole_library_is_ignored_and_reported():
+    from photocleaner.library import Library, Filters
+    from photocleaner.sources import DemoSource
+    import time
+    src = DemoSource(count=400)
+    lib = Library(src)
+    lib.start_scan()
+    for _ in range(300):
+        if lib.scan_state == "done":
+            break
+        time.sleep(0.01)
+    # e.g. a Smart Album that iCloud reports as holding everything
+    src._albums["Everything"] = set(lib.items)
+    rep = lib.album_report()
+    row = next(r for r in rep["albums"] if r["name"] == "Everything")
+    assert row["skipped"]
+    shown = lib.filter(Filters(album="__no_album__"))
+    assert 0 < len(shown) < len(lib.items)
+    assert rep["in_any"] + len(shown) == len(lib.items)

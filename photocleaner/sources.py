@@ -340,11 +340,11 @@ class ICloudSource:
 
     @staticmethod
     def _is_folder(album: Any) -> bool:
-        return type(album).__name__ == "PhotoAlbumFolder"
+        return any(c.__name__ == "PhotoAlbumFolder" for c in type(album).__mro__)
 
     @staticmethod
     def _is_smart(album: Any) -> bool:
-        return type(album).__name__ == "SmartPhotoAlbum"
+        return any(c.__name__ == "SmartPhotoAlbum" for c in type(album).__mro__)
 
     def _root_library(self) -> Any:
         photos = self.api.photos
@@ -421,15 +421,19 @@ class ICloudSource:
             out |= self._ids_of(album)
         return out
 
-    def all_album_item_ids(self) -> set[str]:
-        """Every item that's in at least one album you made (folders included)."""
-        out: set[str] = set()
-        albums = self._my_albums()
-        for album in albums:
+    def album_membership(self) -> list[tuple[str, set[str]]]:
+        """(name, ids) for every album you made, including ones in folders."""
+        out = []
+        for album in self._my_albums():
             ids = self._ids_of(album)
             LOG.info("Album %r: %d ids", album.name, len(ids))
+            out.append((album.name, ids))
+        return out
+
+    def all_album_item_ids(self) -> set[str]:
+        out: set[str] = set()
+        for _, ids in self.album_membership():
             out |= ids
-        LOG.info("%d albums, %d ids in albums", len(albums), len(out))
         return out
 
     def _find_album(self, name: str, refresh: bool = False) -> Any:
@@ -612,11 +616,13 @@ class DemoSource:
     def album_item_ids(self, name: str) -> set[str]:
         return set(self._albums.get(name, set()))
 
+    def album_membership(self) -> list[tuple[str, set[str]]]:
+        return [(n, set(ids)) for n, ids in self._albums.items() if n not in SMART_ALBUMS]
+
     def all_album_item_ids(self) -> set[str]:
         out: set[str] = set()
-        for name, ids in self._albums.items():
-            if name not in SMART_ALBUMS:
-                out |= ids
+        for _, ids in self.album_membership():
+            out |= ids
         return out
 
     def create_album(self, name: str) -> str:

@@ -165,9 +165,28 @@ $("reset-filters").onclick = () => {
   reload();
 };
 
+// "Not in any album": show which albums were counted, so surprises are visible.
+async function showAlbumNote() {
+  const note = $("album-note");
+  if ($("album").value !== "__no_album__") { note.hidden = true; return; }
+  note.hidden = false; note.textContent = "Checking your albums…";
+  try {
+    const r = await api("/api/albums/report");
+    const used = r.albums.filter((a) => !a.skipped);
+    const skipped = r.albums.filter((a) => a.skipped);
+    let html = `Checked ${used.length} album${used.length === 1 ? "" : "s"}. ${r.in_any.toLocaleString()} of ${r.library.toLocaleString()} photos are in at least one.`;
+    if (skipped.length) html += ` Ignored ${skipped.map((a) => "“" + escapeHtml(a.name) + "”").join(", ")} because ${skipped.length === 1 ? "it holds" : "they hold"} almost your whole library.`;
+    html += ` <a href="#" id="album-note-more">Details</a><ul id="album-note-list" hidden>` +
+      r.albums.map((a) => `<li>${escapeHtml(a.name)}: ${a.photos.toLocaleString()}${a.skipped ? " (ignored)" : ""}</li>`).join("") + "</ul>";
+    note.innerHTML = html;
+    $("album-note-more").onclick = (e) => { e.preventDefault(); $("album-note-list").hidden = !$("album-note-list").hidden; };
+  } catch (e) { note.textContent = e.message; }
+}
+
 // ---------- grid ----------
 async function reload(keepScroll = false) {
   readFilters();
+  if (S.noteFor !== S.filters.album) { S.noteFor = S.filters.album; showAlbumNote(); }
   S.offset = 0; S.order = [];
   if (!keepScroll) window.scrollTo(0, 0);
   $("grid").innerHTML = "";
@@ -186,7 +205,17 @@ async function loadMore() {
     data.items.forEach((it) => { frag.appendChild(tile(it)); S.order.push(it.id); S.sizes.set(it.id, it.size); });
     $("grid").appendChild(frag);
     S.offset += data.items.length;
-    $("more").textContent = S.offset < S.total ? "Scroll for more…" : (S.total ? "" : "Nothing matches these filters.");
+    if (S.offset < S.total) $("more").textContent = "Scroll for more…";
+    else if (S.total) $("more").textContent = "";
+    else {
+      // Say exactly which filters are on, so an empty grid is never a mystery.
+      const names = { ai: "AI search", album: "Album", date_from: "Taken from", date_to: "Taken to", min_mb: "Min MB", max_mb: "Max MB", ext: "File type", text: "File name" };
+      const on = Object.entries(S.filters).filter(([k]) => k !== "kind" || S.filters.kind !== "all")
+        .map(([k, v]) => k === "duplicates_only" ? "Likely duplicates only" : k === "kind" ? `Show: ${v}` :
+          `${names[k] || k}: ${k === "album" && v === "__no_album__" ? "Not in any album" : v}`);
+      $("more").innerHTML = `Nothing matches these filters.` + (on.length ? `<br><span class="small">${on.map(escapeHtml).join(" · ")}</span> <a href="#" id="more-reset">Reset filters</a>` : "");
+      const r = $("more-reset"); if (r) r.onclick = (e) => { e.preventDefault(); $("reset-filters").click(); };
+    }
   } catch (e) { $("more").textContent = e.message; }
   finally { S.loading = false; }
 }
@@ -258,7 +287,7 @@ $("delete-btn").onclick = async () => {
     const s = plan.summary;
     $("del-title").textContent = plan.dry_run ? "Dry run: review what would be deleted" : "Review before deleting";
     $("del-mode").innerHTML = plan.dry_run
-      ? `<div class="mode dry"><b>Safe mode is on.</b> Nothing will be deleted. You'll get a list of what would have been.</div>`
+      ? `<div class="mode dry"><b>Dry run is on.</b> Nothing will be deleted. You'll get a list of what would have been.</div>`
       : `<div class="mode real"><b>This is a real delete.</b> Items go to Recently Deleted in iCloud, where Apple keeps them for about 30 days. This affects every device using this iCloud account.</div>`;
     $("del-summary").innerHTML = `
       <li><b>${s.count.toLocaleString()}</b> items (${s.photos.toLocaleString()} photos, ${s.videos.toLocaleString()} videos)</li>
@@ -361,6 +390,7 @@ async function tickAlbum() {
     $("alb-go").hidden = true;
     // Photos just added drop out of "Not in any album" (and show up in that album) right away.
     S.selected.clear(); updateSel();
+    S.noteFor = null;  // refresh the album counts too
     reload(true);
   } else err($("alb-error"), job.error || "Something went wrong.");
 }
