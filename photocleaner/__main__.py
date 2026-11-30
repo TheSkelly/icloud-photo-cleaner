@@ -51,6 +51,15 @@ def self_test() -> None:
     assert Path(certifi.where()).exists()
     from .server import STATIC
     assert (STATIC / "index.html").exists()
+    # Real TLS handshakes the way pyicloud makes them (plain ssl, and requests).
+    import socket
+    import ssl
+    ctx = ssl.create_default_context()
+    with socket.create_connection(("idmsa.apple.com", 443), timeout=15) as raw:
+        with ctx.wrap_socket(raw, server_hostname="idmsa.apple.com"):
+            pass
+    import requests
+    requests.get("https://www.icloud.com/", timeout=15)
     print("self-test ok", flush=True)
 
 
