@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import logging.handlers
 import os
 import secrets
 from pathlib import Path
@@ -16,6 +18,7 @@ import threading
 
 from .ai import DEFAULT_MODEL, MODELS, AIIndex, KeyStore, claude_tagger, demo_tagger
 from .deleter import Deleter, DeleteError
+from .updater import Updater, cleanup_previous
 from .library import Filters, Library
 from .sources import DemoSource, ICloudSource, SourceError, thumb_cache_key
 
@@ -56,13 +59,32 @@ class AppState:
         self.keys, self.model = keys, model
 
 
+def setup_logging(home: Path) -> None:
+    log = logging.getLogger()
+    if any(getattr(h, "_photocleaner", False) for h in log.handlers):
+        return
+    handler = logging.handlers.RotatingFileHandler(
+        home / "app.log", maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler._photocleaner = True  # type: ignore[attr-defined]
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+
 def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     token = token or secrets.token_urlsafe(24)
     st = AppState(home or data_dir())
+    if home is None:
+        setup_logging(st.home)
     st.keys = KeyStore()
     st.model = DEFAULT_MODEL
     app = FastAPI(title="iCloud Photo Cleaner", docs_url=None, redoc_url=None)
     app.state.token = token
+    updater = Updater()
+    app.state.updater = updater
+    if home is None:  # real launch, not tests
+        cleanup_previous()
+        threading.Thread(target=updater.check, daemon=True).start()
     app.state.app_state = st
 
     @app.middleware("http")
@@ -93,6 +115,15 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     @app.exception_handler(DeleteError)
     async def _delete_err(_: Request, exc: DeleteError):
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(Exception)
+    async def _any_err(request: Request, exc: Exception):
+        logging.getLogger("photocleaner").exception("Unhandled error on %s", request.url.path)
+        return JSONResponse(
+            {"detail": f"Something went wrong: {exc.__class__.__name__}: {exc}. "
+                       f"Details are in {st.home / 'app.log'}"},
+            status_code=500,
+        )
 
     # ---- pages ---------------------------------------------------------
     @app.get("/")
@@ -230,6 +261,26 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     def delete_cancel():
         dele().cancel()
         return state()
+
+    # ---- updates -------------------------------------------------------
+    @app.get("/api/update")
+    def update_state():
+        return updater.state
+
+    @app.post("/api/update/install")
+    def update_install():
+        try:
+            return updater.install()
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/open-release")
+    def open_release():
+        import webbrowser
+        url = updater.state.get("url") or ""
+        if url.startswith("https://github.com/TheSkelly/icloud-photo-cleaner/"):
+            webbrowser.open(url)
+        return {"ok": True}
 
     # ---- albums --------------------------------------------------------
     @app.post("/api/albums/create")

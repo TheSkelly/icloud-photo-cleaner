@@ -70,6 +70,44 @@ class SourceError(Exception):
     """A problem the user should see in plain words."""
 
 
+def explain_icloud_error(exc: Exception) -> str:
+    """Turn a pyicloud exception into something a person can act on."""
+    name = exc.__class__.__name__
+    detail = str(exc).strip()
+    messages = {
+        "PyiCloudAccountLockedException":
+            "Apple says this Apple ID is locked. Unlock it at iforgot.apple.com, then try again.",
+        "PyiCloudFailedLoginException":
+            "Apple rejected the sign-in. Check your Apple ID and password. "
+            "Use your normal Apple ID password, not an app-specific password.",
+        "PyiCloudServiceNotActivatedException":
+            "iCloud web access is off for this account. If Advanced Data Protection is on, "
+            "turn on 'Access iCloud Data on the Web' on your iPhone (Settings > your name > iCloud).",
+        "PyiCloudPCSTimeoutException":
+            "Apple is waiting for you to approve iCloud web access. Check your iPhone for a "
+            "prompt, approve it, then sign in again.",
+        "PyiCloudConnectionException":
+            "Couldn't reach Apple's servers. Check your internet connection, VPN or firewall, then try again.",
+        "PyiCloudServiceUnavailable":
+            "Apple's iCloud service is temporarily unavailable. Try again in a few minutes.",
+        "PyiCloudAcceptTermsException":
+            "Apple needs you to accept new iCloud terms. Sign in at icloud.com once, accept them, then try again.",
+        "PyiCloudNoTrustedNumberAvailable":
+            "Apple couldn't find a trusted phone number to send a code to.",
+        "PyiCloudSecurityKeyException":
+            "This Apple ID uses a physical security key for two-factor sign-in, which this app doesn't support yet.",
+        "PyiCloudTrustedDeviceVerificationException":
+            "That code didn't work. Request a new one and try again.",
+    }
+    for cls in type(exc).__mro__:
+        if cls.__name__ in messages:
+            msg = messages[cls.__name__]
+            break
+    else:
+        msg = "Sign-in failed with an unexpected error."
+    return f"{msg} (Details: {name}: {detail})" if detail else f"{msg} ({name})"
+
+
 class ICloudSource:
     """Talks to iCloud Photos through the unofficial web API (pyicloud)."""
 
@@ -84,14 +122,7 @@ class ICloudSource:
 
     # ---- sign in -------------------------------------------------------
     def login(self, apple_id: str, password: str) -> str:
-        try:
-            from pyicloud import PyiCloudService
-            from pyicloud.exceptions import (
-                PyiCloudFailedLoginException,
-                PyiCloudServiceNotActivatedException,
-            )
-        except ImportError as exc:  # pragma: no cover
-            raise SourceError("pyicloud is not installed") from exc
+        from pyicloud import PyiCloudService
 
         try:
             # The password is only held in memory for this call. pyicloud keeps
@@ -99,34 +130,36 @@ class ICloudSource:
             self.api = PyiCloudService(
                 apple_id, password, cookie_directory=str(self.session_dir)
             )
-        except PyiCloudFailedLoginException as exc:
-            raise SourceError(
-                "Apple rejected the sign-in. Check your Apple ID and password."
-            ) from exc
-        except PyiCloudServiceNotActivatedException as exc:
-            raise SourceError(
-                "iCloud web access is off for this account. If Advanced Data "
-                "Protection is on, enable 'Access iCloud Data on the Web' on "
-                "your iPhone (Settings > your name > iCloud)."
-            ) from exc
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("Sign-in failed")
+            raise SourceError(explain_icloud_error(exc)) from exc
 
-        if self.api.requires_2fa or self.api.requires_2sa:
+        try:
+            needs_code = self.api.requires_2fa or self.api.requires_2sa
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("Checking 2FA state failed")
+            raise SourceError(explain_icloud_error(exc)) from exc
+        if needs_code:
             try:
                 self.api.request_2fa_code()
             except Exception:  # noqa: BLE001 - a code may already be on its way
-                LOG.debug("request_2fa_code failed", exc_info=True)
+                LOG.warning("request_2fa_code failed", exc_info=True)
             return "2fa"
         return "ok"
 
     def verify_2fa(self, code: str) -> bool:
         if self.api is None:
             raise SourceError("Sign in first.")
-        ok = bool(self.api.validate_2fa_code(code.strip()))
+        try:
+            ok = bool(self.api.validate_2fa_code(code.strip()))
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("2FA verification failed")
+            raise SourceError(explain_icloud_error(exc)) from exc
         if ok and not self.api.is_trusted_session:
             try:
                 self.api.trust_session()
             except Exception:  # noqa: BLE001
-                LOG.debug("trust_session failed", exc_info=True)
+                LOG.warning("trust_session failed", exc_info=True)
         return ok
 
     # ---- reading -------------------------------------------------------

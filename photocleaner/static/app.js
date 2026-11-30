@@ -389,9 +389,36 @@ $("ai-go").onclick = async () => {
   } catch (e) { err($("ai-error"), e.message); }
 };
 
+// ---------- updates ----------
+async function checkUpdate(tries = 0) {
+  let u;
+  try { u = await api("/api/update"); } catch { return; }
+  if (!u.latest && tries < 5) return setTimeout(() => checkUpdate(tries + 1), 3000);
+  if (!u.available) return;
+  $("update-banner").hidden = false;
+  if (u.status === "downloading") $("upd-text").textContent = `Downloading version ${u.latest}… ${u.progress}%`;
+  else if (u.status === "installing") $("upd-text").textContent = "Installing the update…";
+  else if (u.status === "restarting") $("upd-text").textContent = "Restarting with the new version…";
+  else if (u.status === "error") $("upd-text").textContent = `Update failed: ${u.error}`;
+  else $("upd-text").textContent = `A new version (${u.latest}) is available. You have ${u.current}.`;
+  const busy = ["downloading", "installing", "restarting"].includes(u.status);
+  $("upd-go").hidden = busy;
+  $("upd-go").textContent = u.can_install ? "Update and restart" : "Download";
+  if (busy) setTimeout(() => checkUpdate(tries), 700);
+}
+$("upd-go").onclick = async () => {
+  const u = await api("/api/update");
+  if (!u.can_install) { await api("/api/open-release", { body: {} }); return; }
+  if (S.state && S.state.job && S.state.job.state === "running") return alert("Wait for the current delete to finish first.");
+  await api("/api/update/install", { body: {} });
+  checkUpdate();
+};
+$("upd-later").onclick = () => { $("update-banner").hidden = true; };
+
 // ---------- start ----------
 if (!TOKEN) {
   document.body.innerHTML = '<p style="padding:24px">Open the app from the link shown in its window.</p>';
 } else {
   afterSignIn().catch(() => show("screen-login"));
+  checkUpdate();
 }
