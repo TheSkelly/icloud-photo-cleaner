@@ -28,6 +28,29 @@ from .sources import DemoSource, ICloudSource, SourceError, thumb_cache_key
 
 LOG = logging.getLogger("photocleaner")
 
+MEDIA_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "heic": "image/heic",
+               "svg": "image/svg+xml", "mp4": "video/mp4", "mov": "video/quicktime", "bin": "application/octet-stream"}
+
+
+def _sniff_ext(data: bytes) -> str:
+    """File type from the first bytes (iCloud doesn't always say)."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:4] == b"GIF8":
+        return "gif"
+    if data.lstrip()[:4] in (b"<svg", b"<?xm"):
+        return "svg"
+    if data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in (b"heic", b"heix", b"mif1", b"msf1"):
+            return "heic"
+        if brand == b"qt  ":
+            return "mov"
+        return "mp4"
+    return "bin"
+
 STATIC = Path(__file__).parent / "static"
 SAFE_MODE_OFF_PHRASE = "REAL DELETES"
 
@@ -327,6 +350,32 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
             path.write_bytes(data)
         return Response(data, media_type=ctype,
                         headers={"Cache-Control": "private, max-age=86400"})
+
+    # ---- preview (bigger photo, playable video) --------------------------
+    previews = st.home / "previews"
+    shutil.rmtree(previews, ignore_errors=True)  # only kept while the app runs
+    preview_locks: dict[str, threading.Lock] = {}
+
+    @app.get("/api/preview/{item_id}")
+    def preview(item_id: str):
+        lib()
+        key = hashlib.sha1(f"{st.apple_id}:{item_id}".encode()).hexdigest()[:20]
+        lock = preview_locks.setdefault(key, threading.Lock())
+        with lock:  # a video asks several times (byte ranges); download once
+            found = list(previews.glob(key + ".*")) if previews.exists() else []
+            if found:
+                path = found[0]
+            else:
+                data = st.source.preview(item_id)
+                if not data:
+                    raise HTTPException(404, "No preview")
+                previews.mkdir(parents=True, exist_ok=True)
+                path = previews / f"{key}.{_sniff_ext(data)}"
+                tmp = path.with_suffix(".part")
+                tmp.write_bytes(data)
+                tmp.replace(path)
+        return FileResponse(path, media_type=MEDIA_TYPES.get(path.suffix[1:], "application/octet-stream"),
+                            headers={"Cache-Control": "private, max-age=3600"})
 
     # ---- deleting ------------------------------------------------------
     @app.post("/api/safe-mode")

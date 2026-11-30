@@ -175,6 +175,33 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     await waitScan(); await settle();
     ok("rescan total right", (await count()) === E.all - 2, String(await count()));
 
+    // Preview: double-click, arrows, Space, video, actions from the preview
+    await pg.click('#views button[data-view="all"]'); await settle();
+    const firstTile = (await pg.$$("#grid .tile"))[0];
+    await firstTile.dblclick(); await w(800);
+    ok("double-click opens the preview", await pg.isVisible("#dlg-preview"));
+    ok("preview shows the bigger picture", await pg.$eval("#pv-media img", (i) => i.complete && i.naturalWidth > 0 && /api\/preview/.test(i.src)).catch(() => false));
+    ok("double-click doesn't select", (await pg.innerText("#sel-count").catch(() => "")) === "");
+    const n1 = await pg.innerText("#pv-name");
+    await pg.keyboard.press("ArrowRight"); await w(500);
+    const n2 = await pg.innerText("#pv-name");
+    ok("arrow key steps to the next one", n1 && n2 && n1 !== n2, `${n1} -> ${n2}`);
+    await pg.click("#pv-select"); await w(200);
+    ok("select from the preview", /Selected/.test(await pg.innerText("#pv-select")) && /1 selected/.test(await pg.innerText("#sel-count")));
+    await pg.click("#pv-delete"); await w(500);
+    ok("delete from the preview asks Yes / No for that one item", await pg.isVisible("#dlg-delete") && /1 item/.test(await pg.innerText("#del-title")), await pg.innerText("#del-title"));
+    await pg.click("#del-cancel"); await w(200);
+    await shot("preview");
+    await pg.keyboard.press("Escape"); await w(300);
+    ok("Escape closes the preview", !(await pg.isVisible("#dlg-preview")));
+    await pg.click("#sel-clear");
+    await pg.click('#views button[data-view="movie"]'); await settle();
+    await pg.keyboard.press(" "); await w(1500);
+    ok("Space opens the preview", await pg.isVisible("#dlg-preview"));
+    ok("a video gets a player (or a still if it can't play)", !!(await pg.$("#pv-media video, #pv-media img")));
+    await pg.keyboard.press("Escape"); await w(200);
+    await pg.click('#views button[data-view="all"]'); await settle();
+
     // Rename albums by date: preview, Yes, check, Undo
     await pg.click("#rename-open");
     for (let i = 0; i < 50 && !(await pg.$("#ren-list table")); i++) await w(200);

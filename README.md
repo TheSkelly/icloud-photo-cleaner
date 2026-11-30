@@ -14,6 +14,8 @@ It runs entirely on your own computer. It opens in your web browser at a private
 - **Albums:** creates new iCloud albums and adds the selected photos to them. Albums show up in Photos on all your devices; photos stay in your library and take no extra space.
 - **AI search:** each photo is looked at once and tagged (dog, receipt, screenshot, beach and so on), and any text in it is read. Then search for "dogs", "receipts" or words from a meme, combine that with the other filters, and select, album or delete the results. On a Mac this runs for free on your computer with Apple's built-in recognition; Claude is an optional paid alternative.
 - **Memes:** searching "memes" also brings up every picture and video saved from social media or other apps (TikTok and Instagram videos, saved images), even before analysis. There's also a **Saved from apps** quick view. It's a best guess from the file type, size and whether it has a location, since iCloud doesn't record which app saved a file.
+- **Preview:** double-click a photo (or press Space) to see it big or play a video; arrow keys step through, and you can select, add to an album or delete from there.
+- **Rename albums by date:** adds the month and year (or range) the photos were taken to every album you made, after taking out any date already in the name. You see every old and new name first, can untick any, and can undo.
 - Deletes in bulk, with several layers of protection (below)
 
 ## AI search setup

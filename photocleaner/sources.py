@@ -586,6 +586,23 @@ class ICloudSource:
             data = asset.download("medium")
         return (data, "image/jpeg") if data else None
 
+    def preview(self, item_id: str) -> bytes | None:
+        """A bigger version to look at: a large JPEG for photos, a playable
+        smaller copy for videos."""
+        asset = self._asset(item_id)
+        if asset is None:
+            return None
+        order = ("medium", "thumb", "original") if asset.item_type == "movie" else ("medium", "thumb")
+        for version in order:
+            try:
+                data = asset.download(version)
+            except Exception:  # noqa: BLE001
+                LOG.info("Preview %s of %s failed", version, item_id, exc_info=True)
+                data = None
+            if data:
+                return data
+        return None
+
     # ---- the only destructive call ------------------------------------
     def delete(self, item_id: str) -> bool:
         asset = self._asset(item_id)
@@ -745,6 +762,10 @@ class DemoSource:
         # Demo "pictures" carry their hidden subject so the fake AI can tag them.
         tag = self._subjects.get(item_id)
         return f"tag:{tag}".encode() if tag else None
+
+    def preview(self, item_id: str) -> bytes | None:
+        got = self.thumbnail(item_id)
+        return got[0] if got else None
 
     def thumbnail(self, item_id: str) -> tuple[bytes, str] | None:
         item = self._items.get(item_id)

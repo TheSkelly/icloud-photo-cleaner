@@ -13,7 +13,7 @@ const PAGE = 200;
 const S = {
   state: null, filters: {}, sort: "taken_desc", offset: 0, total: 0,
   loading: false, selected: new Set(), order: [], lastClicked: null,
-  sizes: new Map(), plan: null, pollTimer: null, lastLoaded: -1,
+  sizes: new Map(), meta: new Map(), plan: null, pollTimer: null, lastLoaded: -1,
 };
 
 async function api(path, opts = {}) {
@@ -265,7 +265,7 @@ async function loadMore() {
     S.total = data.total;
     $("result-count").textContent = `${data.total.toLocaleString()} items, ${fmtSize(data.total_size)}`;
     const frag = document.createDocumentFragment();
-    data.items.forEach((it) => { frag.appendChild(tile(it)); S.order.push(it.id); S.sizes.set(it.id, it.size); });
+    data.items.forEach((it) => { frag.appendChild(tile(it)); S.order.push(it.id); S.sizes.set(it.id, it.size); S.meta.set(it.id, it); });
     $("grid").appendChild(frag);
     S.offset += data.items.length;
     if (S.offset < S.total) $("more").textContent = "Scroll for more…";
@@ -295,9 +295,14 @@ function tile(it) {
     <div class="tags">${tags.map((t) => `<span>${t}</span>`).join("")}</div>
     ${it.caption ? `<div class="cap">${escapeHtml(it.caption)}</div>` : ""}
     <div class="tick"></div>
+    <button class="zoom" title="Preview" aria-label="Preview">⤢</button>
     <div class="meta"><span>${fmtDate(it.taken)}</span><span>${fmtSize(it.size)}</span></div>`;
   el.title = (it.caption ? it.caption + "\n" : "") + `${it.filename}\n${new Date(it.taken).toLocaleString()}\n${it.width || "?"}×${it.height || "?"}, ${fmtSize(it.size)}`;
-  el.onclick = (e) => toggle(it.id, e.shiftKey);
+  el.onclick = (e) => {
+    if (e.target.closest(".zoom")) { e.stopPropagation(); return openPreview(it.id); }
+    if (e.detail === 2) { toggle(it.id, false); return openPreview(it.id); }  // double-click: undo the first click's toggle, then preview
+    toggle(it.id, e.shiftKey);
+  };
   return el;
 }
 
@@ -349,9 +354,11 @@ function alertBox(msg) {
 }
 
 // ---------- delete flow ----------
-$("delete-btn").onclick = async () => {
+$("delete-btn").onclick = () => startDelete([...S.selected]);
+async function startDelete(ids) {
   try {
-    const plan = await api("/api/delete/plan", { body: { ids: [...S.selected] } });
+    const plan = await api("/api/delete/plan", { body: { ids } });
+    S.deleteIds = ids;
     S.plan = plan;
     const s = plan.summary;
     const n = s.count.toLocaleString(), items = s.count === 1 ? "item" : "items";
@@ -372,7 +379,7 @@ $("delete-btn").onclick = async () => {
     $("dlg-delete").showModal();
     $("del-cancel").focus();  // the safe choice is the default
   } catch (e) { alertBox(e.message); }
-};
+}
 $("del-cancel").onclick = () => $("dlg-delete").close();
 $("del-go").onclick = async () => {
   $("del-go").disabled = true;
@@ -381,7 +388,8 @@ $("del-go").onclick = async () => {
     const job = await api("/api/delete/execute", { body: { plan_id: S.plan.plan_id, phrase: S.plan.phrase } });
     $("dlg-delete").close();
     // It runs in the background: free the selection so you can keep working.
-    if (!job.dry_run) { S.selected.clear(); paintSel(); }
+    if (!job.dry_run) { (S.deleteIds || []).forEach((i) => S.selected.delete(i)); paintSel(); }
+    if ($("dlg-preview").open && !job.dry_run) $("dlg-preview").close();
     openProgress(job);
   } catch (e) { err($("del-error"), e.message); $("del-go").disabled = false; }
 };
@@ -429,8 +437,10 @@ $("safe-go").onclick = async () => {
 // ---------- albums ----------
 const NEW_ALBUM = "__new__";
 const SMART = ["Favorites", "Screenshots", "Videos", "Live", "Panoramas", "Bursts", "Slo-mo", "Time-lapse"];
-$("album-btn").onclick = () => {
-  $("alb-count").textContent = `${S.selected.size.toLocaleString()} item${S.selected.size === 1 ? "" : "s"}`;
+$("album-btn").onclick = () => openAlbumDialog([...S.selected]);
+function openAlbumDialog(ids) {
+  S.albumIds = ids;
+  $("alb-count").textContent = `${ids.length.toLocaleString()} item${ids.length === 1 ? "" : "s"}`;
   const mine = ALBUMS.filter((a) => !SMART.includes(a));
   $("alb-select").innerHTML = `<option value="${NEW_ALBUM}">+ New album…</option>` +
     mine.map((a) => `<option>${escapeHtml(a)}</option>`).join("");
@@ -439,7 +449,7 @@ $("album-btn").onclick = () => {
   $("alb-new").value = ""; err($("alb-error"));
   $("alb-go").disabled = false;
   $("dlg-album").showModal();
-};
+}
 $("alb-select").onchange = () => { $("alb-new-wrap").hidden = $("alb-select").value !== NEW_ALBUM; };
 $("alb-cancel").onclick = () => $("dlg-album").close();
 $("alb-go").onclick = async () => {
@@ -453,11 +463,11 @@ $("alb-go").onclick = async () => {
       await loadAlbums();
     }
     $("alb-go").disabled = true;
-    const ids = [...S.selected];
+    const ids = S.albumIds || [...S.selected];
     await api("/api/albums/add", { body: { album: name, ids } });
     // Runs in the background with progress at the bottom; keep browsing.
     $("dlg-album").close();
-    S.selected.clear(); paintSel();
+    ids.forEach((i) => S.selected.delete(i)); paintSel();
     clearTimeout(S.albHide);
     $("alb-title").textContent = `Adding to “${name}”…`;
     $("alb-msg").textContent = ""; $("alb-bar").value = 0; $("alb-dismiss").hidden = true;
@@ -488,6 +498,77 @@ async function tickAlbum() {
     $("alb-dismiss").hidden = false;
   }
 }
+
+// ---------- preview ----------
+const PV = { id: null };
+function openPreview(id) {
+  PV.id = id;
+  if (!$("dlg-preview").open) $("dlg-preview").showModal();
+  showPreview();
+}
+function showPreview() {
+  const id = PV.id, it = S.meta.get(id) || {};
+  const i = S.order.indexOf(id);
+  $("pv-prev").disabled = i <= 0;
+  $("pv-next").disabled = i < 0 || (i >= S.order.length - 1 && S.offset >= S.total);
+  $("pv-name").textContent = it.filename || "";
+  $("pv-info").textContent = [it.taken ? new Date(it.taken).toLocaleString() : "", it.width ? `${it.width}×${it.height}` : "", fmtSize(it.size || 0), i >= 0 ? `${i + 1} of ${S.total.toLocaleString()}` : ""].filter(Boolean).join(" · ");
+  $("pv-caption").textContent = it.caption || "";
+  paintPreviewSel();
+  const thumb = `/api/thumb/${encodeURIComponent(id)}?t=${TOKEN}`;
+  const full = `/api/preview/${encodeURIComponent(id)}?t=${TOKEN}`;
+  const box = $("pv-media");
+  box.querySelectorAll("video").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); });
+  if (it.kind === "movie") {
+    box.innerHTML = `<video controls autoplay playsinline poster="${thumb}"></video><span class="pv-loading">Loading video…</span>`;
+    const v = box.querySelector("video");
+    v.onloadeddata = () => box.querySelector(".pv-loading")?.remove();
+    v.onerror = () => {  // not playable here: show the still instead
+      if (PV.id !== id) return;
+      box.innerHTML = `<img src="${full}" alt=""><span class="pv-loading">This video can't play here; showing a still.</span>`;
+    };
+    v.src = full;
+  } else {
+    box.innerHTML = `<img src="${thumb}" alt=""><span class="pv-loading">Loading full size…</span>`;
+    const big = new Image();
+    big.onload = () => { if (PV.id === id) box.innerHTML = `<img src="${full}" alt="">`; };
+    big.onerror = () => { if (PV.id === id) box.querySelector(".pv-loading")?.remove(); };
+    big.src = full;
+  }
+}
+function paintPreviewSel() {
+  const on = S.selected.has(PV.id);
+  $("pv-select").textContent = on ? "✓ Selected" : "Select";
+  $("pv-select").classList.toggle("on", on);
+}
+async function stepPreview(d) {
+  let i = S.order.indexOf(PV.id) + d;
+  if (i >= S.order.length && S.offset < S.total) { await loadMore(); }
+  if (i < 0 || i >= S.order.length) return;
+  PV.id = S.order[i]; showPreview();
+  document.querySelector(`.tile[data-id="${CSS.escape(PV.id)}"]`)?.scrollIntoView({ block: "nearest" });
+}
+$("pv-prev").onclick = () => stepPreview(-1);
+$("pv-next").onclick = () => stepPreview(1);
+$("pv-close").onclick = () => $("dlg-preview").close();
+$("dlg-preview").addEventListener("close", () => { $("pv-media").querySelectorAll("video").forEach((v) => v.pause()); $("pv-media").innerHTML = ""; });
+$("pv-select").onclick = () => { toggle(PV.id, false); paintPreviewSel(); };
+$("pv-delete").onclick = () => startDelete([PV.id]);
+$("pv-album").onclick = () => openAlbumDialog([PV.id]);
+document.addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
+  if ($("dlg-preview").open) {
+    if (e.key === "ArrowRight") { e.preventDefault(); stepPreview(1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); stepPreview(-1); }
+    else if (e.key === " " && document.activeElement?.tagName !== "VIDEO") { e.preventDefault(); $("dlg-preview").close(); }
+    return;
+  }
+  if (typing || document.querySelector("dialog[open]")) return;
+  if (e.key === " " && !$("screen-main").hidden && S.order.length) {
+    e.preventDefault();
+    openPreview(S.lastClicked && S.order.includes(S.lastClicked) ? S.lastClicked : S.order[0]);
+  }
+});
 
 // ---------- rename albums by date ----------
 let REN = null;

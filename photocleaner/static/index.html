@@ -150,7 +150,7 @@
           <button id="sel-all" class="ghost small">Select all</button>
           <button id="sel-dups" class="ghost small" title="Selects every extra copy and keeps the oldest one of each set">Select duplicate extras</button>
         </div>
-        <p class="tip muted small">Click photos to select them. Shift+click selects a range.</p>
+        <p class="tip muted small">Click photos to select them, Shift+click for a range. Double-click (or press Space) to see one big; arrow keys step through.</p>
         <div id="grid" class="grid"></div>
         <div id="more" class="more"></div>
       </main>
@@ -229,6 +229,24 @@
       <button id="alb-cancel" class="ghost">Close</button>
       <button id="alb-go" class="primary">Add to album</button>
     </div>
+  </dialog>
+
+  <!-- Preview a photo or video -->
+  <dialog id="dlg-preview" class="preview">
+    <div class="pv-top">
+      <div class="pv-title"><b id="pv-name"></b><span id="pv-info" class="muted small"></span></div>
+      <span class="spacer"></span>
+      <button id="pv-select" class="ghost small">Select</button>
+      <button id="pv-album" class="ghost small">Add to album…</button>
+      <button id="pv-delete" class="danger small">Delete…</button>
+      <button id="pv-close" class="ghost small" title="Close (Esc)">Close</button>
+    </div>
+    <div class="pv-stage">
+      <button id="pv-prev" class="pv-nav" title="Previous (←)">‹</button>
+      <div id="pv-media"></div>
+      <button id="pv-next" class="pv-nav" title="Next (→)">›</button>
+    </div>
+    <div id="pv-caption" class="muted small"></div>
   </dialog>
 
   <!-- Rename albums by date -->

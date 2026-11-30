@@ -278,3 +278,13 @@ def test_saved_copy_shows_instantly_then_refreshes(tmp_path):
     wait_scan(lib2)
     assert not lib2.from_cache
     assert gone not in lib2.items and len(lib2.items) == n - 1
+
+
+def test_preview_endpoint_serves_and_caches(client):
+    client, _, _ = client
+    items = client.get("/api/items", headers=H, params={"limit": 1}).json()["items"]
+    r = client.get(f"/api/preview/{items[0]['id']}", headers=H)
+    assert r.status_code == 200 and r.content
+    again = client.get(f"/api/preview/{items[0]['id']}", headers={**H, "Range": "bytes=0-9"})
+    assert again.status_code == 206 and len(again.content) == 10  # videos need byte ranges
+    assert client.get("/api/preview/nope", headers=H).status_code == 404
