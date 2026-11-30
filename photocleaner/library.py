@@ -20,6 +20,9 @@ SORTS = {
 }
 
 
+NO_ALBUM = "__no_album__"  # filter value: items that aren't in any of your albums
+
+
 @dataclass
 class Filters:
     kind: str = "all"  # all | image | movie | live | screenshot
@@ -111,6 +114,17 @@ class Library:
         }
 
     # ---- albums --------------------------------------------------------
+    def ids_in_any_album(self) -> set[str]:
+        """Every item that is in at least one of your own albums.
+        Apple's automatic albums (Favorites, Screenshots, Videos...) don't count."""
+        from .sources import SMART_ALBUMS
+        out: set[str] = set()
+        for name in self.source.album_names():
+            if name in SMART_ALBUMS:
+                continue
+            out |= self.album_ids(name)
+        return out
+
     def album_ids(self, name: str) -> set[str]:
         if name not in self._album_cache:
             self._album_cache[name] = self.source.album_item_ids(name)
@@ -149,7 +163,10 @@ class Library:
     def filter(self, f: Filters) -> list[PhotoItem]:
         with self._lock:
             items: Iterable[PhotoItem] = list(self.items.values())
-        if f.album:
+        if f.album == NO_ALBUM:
+            ids = self.ids_in_any_album()
+            items = [i for i in items if i.id not in ids]
+        elif f.album:
             ids = self.album_ids(f.album)
             items = [i for i in items if i.id in ids]
         if f.kind == "image":

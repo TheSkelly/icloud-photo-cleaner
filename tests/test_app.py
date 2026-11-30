@@ -125,17 +125,65 @@ def test_plan_cannot_be_reused(client):
     assert r.status_code == 400
 
 
-def test_turning_off_safe_mode_needs_phrase(client):
+def test_dry_run_switch_turns_off_and_on(client):
     c, st, _ = client
     r = c.post("/api/safe-mode", headers=H, json={"enabled": False})
-    assert r.status_code == 400
-    r = c.post("/api/safe-mode", headers=H, json={"enabled": False, "confirm": "REAL DELETES"})
     assert r.json()["safe_mode"] is False
+    r = c.post("/api/safe-mode", headers=H, json={"enabled": True})
+    assert r.json()["safe_mode"] is True
+
+
+def test_not_in_any_album_filter(client):
+    c, st, _ = client
+    lib = st.library
+    mine = set()
+    for name in ("Vacation 2023", "Family", "Receipts"):
+        mine |= lib.album_ids(name)
+    ids = set(c.post("/api/select", headers=H,
+                     json={"filters": {"album": "__no_album__"}}).json()["ids"])
+    assert ids and not (ids & mine)
+    assert len(ids) + len(mine) == len(lib.items)
+    # Smart albums such as Favorites don't count as "in an album".
+    fav_only = lib.album_ids("Favorites") - mine
+    assert fav_only <= ids
+
+
+def test_remembers_account_and_sign_out_forgets(tmp_path, monkeypatch):
+    from photocleaner import server, sources
+
+    class FakeSrc(sources.DemoSource):
+        is_demo = False
+        def __init__(self, session_dir):
+            super().__init__()
+        def login(self, a, p):
+            return "ok"
+        def resume(self, apple_id):
+            return apple_id == "me@example.com"
+
+    monkeypatch.setattr(server, "ICloudSource", FakeSrc)
+    app = create_app(token=TOKEN, home=tmp_path)
+    c = TestClient(app)
+    st = app.state.app_state
+    c.post("/api/login", headers=H, json={"apple_id": "me@example.com", "password": "pw"})
+    assert st.remembered_account() == "me@example.com"
+    assert "pw" not in (tmp_path / "account.json").read_text()
+
+    # A new launch signs straight back in with the saved session.
+    (tmp_path / "session").mkdir(exist_ok=True)
+    app2 = create_app(token=TOKEN, home=tmp_path)
+    st2 = app2.state.app_state
+    st2.try_resume()
+    assert st2.signed_in and st2.apple_id == "me@example.com"
+
+    c2 = TestClient(app2)
+    c2.post("/api/logout", headers=H)
+    assert st2.remembered_account() is None
+    assert not (tmp_path / "session").exists()
 
 
 def test_real_delete_on_demo_library(client):
     c, st, _ = client
-    c.post("/api/safe-mode", headers=H, json={"enabled": False, "confirm": "REAL DELETES"})
+    c.post("/api/safe-mode", headers=H, json={"enabled": False})
     st.deleter.batch_pause = 0
     ids = c.post("/api/select", headers=H, json={"filters": {"kind": "screenshot"}}).json()["ids"]
     plan = c.post("/api/delete/plan", headers=H, json={"ids": ids}).json()
@@ -151,7 +199,7 @@ def test_real_delete_on_demo_library(client):
 
 def test_safe_mode_resets_on_new_sign_in(client):
     c, st, _ = client
-    c.post("/api/safe-mode", headers=H, json={"enabled": False, "confirm": "REAL DELETES"})
+    c.post("/api/safe-mode", headers=H, json={"enabled": False})
     c.post("/api/logout", headers=H)
     c.post("/api/demo", headers=H)
     assert c.get("/api/state", headers=H).json()["safe_mode"] is True

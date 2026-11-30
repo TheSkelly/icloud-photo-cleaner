@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import logging.handlers
 import os
 import secrets
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +46,30 @@ class AppState:
         self.apple_id: str | None = None
         self.ai: AIIndex | None = None
         self.album_job: dict[str, Any] | None = None
+        self.resuming = False
+
+    # The Apple ID of the last account that signed in, so the app can sign
+    # back in with Apple's saved session. The password is never stored.
+    @property
+    def _account_file(self) -> Path:
+        return self.home / "account.json"
+
+    def remembered_account(self) -> str | None:
+        try:
+            return json.loads(self._account_file.read_text()).get("apple_id") or None
+        except (OSError, ValueError):
+            return None
+
+    def remember_account(self, apple_id: str) -> None:
+        try:
+            self._account_file.write_text(json.dumps({"apple_id": apple_id}))
+            os.chmod(self._account_file, 0o600)
+        except OSError:
+            logging.getLogger("photocleaner").warning("Couldn't save account", exc_info=True)
+
+    def forget_account(self) -> None:
+        self._account_file.unlink(missing_ok=True)
+        shutil.rmtree(self.home / "session", ignore_errors=True)
 
     def attach(self, source: Any, account: str) -> None:
         self.source = source
@@ -57,6 +83,26 @@ class AppState:
         keys, model = self.keys, self.model
         self.__init__(self.home)
         self.keys, self.model = keys, model
+
+    def try_resume(self) -> None:
+        """Runs once at launch: reuse Apple's saved session if it's still valid."""
+        apple_id = self.remembered_account()
+        session_dir = self.home / "session"
+        if not apple_id or not session_dir.exists():
+            return
+        self.resuming = True
+        try:
+            src = ICloudSource(session_dir)
+            if src.resume(apple_id):
+                self.attach(src, apple_id.lower())
+                self.apple_id = apple_id
+                self.signed_in = True
+                self.library.start_scan()
+                logging.getLogger("photocleaner").info("Signed back in with the saved session")
+        except Exception:  # noqa: BLE001
+            logging.getLogger("photocleaner").warning("Resume failed", exc_info=True)
+        finally:
+            self.resuming = False
 
 
 def setup_logging(home: Path) -> None:
@@ -77,6 +123,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     st = AppState(home or data_dir())
     if home is None:
         setup_logging(st.home)
+        threading.Thread(target=st.try_resume, daemon=True).start()
     st.keys = KeyStore()
     st.model = DEFAULT_MODEL
     app = FastAPI(title="iCloud Photo Cleaner", docs_url=None, redoc_url=None)
@@ -141,6 +188,8 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
             "signed_in": st.signed_in,
             "needs_2fa": st.needs_2fa,
             "apple_id": st.apple_id,
+            "resuming": st.resuming,
+            "remembered_id": st.remembered_account(),
             "safe_mode": st.deleter.safe_mode if st.deleter else True,
             "scan": st.library.status() if st.library else None,
             "job": st.deleter.status() if st.deleter else None,
@@ -170,6 +219,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
         st.needs_2fa = result == "2fa"
         st.signed_in = result == "ok"
         if st.signed_in:
+            st.remember_account(apple_id)
             st.library.start_scan()
         return state()
 
@@ -183,6 +233,8 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
                                 "the newest code, or click \"Text me a code instead\".")
         st.needs_2fa = False
         st.signed_in = True
+        if st.apple_id and not st.source.is_demo:
+            st.remember_account(st.apple_id)
         st.library.start_scan()
         return state()
 
@@ -197,7 +249,10 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     def logout():
         if st.deleter:
             st.deleter.cancel()
+        was_icloud = st.source is not None and not st.source.is_demo
         st.reset()
+        if was_icloud:
+            st.forget_account()  # Sign out really signs out: next launch asks again
         return state()
 
     # ---- browsing ------------------------------------------------------
@@ -250,10 +305,9 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     @app.post("/api/safe-mode")
     def safe_mode(body: dict = Body(...)):
         d = dele()
-        enabled = bool(body.get("enabled", True))
-        if not enabled and (body.get("confirm") or "").strip() != SAFE_MODE_OFF_PHRASE:
-            raise HTTPException(400, f'Type "{SAFE_MODE_OFF_PHRASE}" to turn off safe mode.')
-        d.safe_mode = enabled
+        # The switch in the app asks "are you sure?" before turning dry run off;
+        # every real delete still has its own review screen and typed phrase.
+        d.safe_mode = bool(body.get("enabled", True))
         return state()
 
     @app.post("/api/delete/plan")

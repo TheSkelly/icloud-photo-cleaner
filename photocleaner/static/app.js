@@ -42,12 +42,22 @@ async function refreshState() {
   const st = await api("/api/state");
   S.state = st;
   if (st.needs_2fa) return show("screen-2fa");
-  if (!st.signed_in) return show("screen-login");
+  if (st.resuming) {
+    show("screen-login"); err($("login-error"));
+    $("resume-note").hidden = false;
+    setTimeout(() => afterSignIn().catch(() => {}), 800);
+    return st;
+  }
+  $("resume-note").hidden = true;
+  if (!st.signed_in) {
+    if (st.remembered_id && !$("apple-id").value) $("apple-id").value = st.remembered_id;
+    return show("screen-login");
+  }
   show("screen-main");
   $("account").textContent = st.mode === "demo" ? "Demo library" : st.apple_id;
-  const safe = $("safe-btn");
-  safe.className = "badge " + (st.safe_mode ? "safe" : "live");
-  safe.textContent = st.safe_mode ? "Safe mode: on (dry run)" : "Safe mode: OFF, deletes are real";
+  $("safe-toggle").checked = !!st.safe_mode;
+  $("safe-switch").className = "switch " + (st.safe_mode ? "safe" : "live");
+  $("safe-label").textContent = st.safe_mode ? "Dry run: on" : "Dry run: off, deletes are real";
   const sc = st.scan || {};
   $("scan-status").textContent =
     sc.state === "scanning" ? `Loading library… ${sc.loaded.toLocaleString()}${sc.total ? " of " + sc.total.toLocaleString() : ""}` :
@@ -122,6 +132,7 @@ async function loadAlbums() {
     ALBUMS = albums;
     const cur = $("album").value;
     $("album").innerHTML = '<option value="">Whole library</option>' +
+      '<option value="__no_album__">Not in any album</option>' +
       albums.map((a) => `<option>${escapeHtml(a)}</option>`).join("");
     $("album").value = cur;
   } catch (e) { console.warn(e); }
@@ -295,13 +306,14 @@ $("prog-stop").onclick = () => api("/api/delete/cancel", { body: {} });
 $("prog-close").onclick = () => $("dlg-progress").close();
 
 // ---------- safe mode ----------
-$("safe-btn").onclick = async () => {
-  if (!S.state.safe_mode) { await api("/api/safe-mode", { body: { enabled: true } }); return refreshState(); }
-  $("safe-input").value = ""; err($("safe-error")); $("dlg-safe").showModal();
+$("safe-toggle").onchange = async (e) => {
+  if (e.target.checked) { await api("/api/safe-mode", { body: { enabled: true } }); return refreshState(); }
+  e.target.checked = true;  // stays on until confirmed
+  err($("safe-error")); $("dlg-safe").showModal();
 };
 $("safe-cancel").onclick = () => $("dlg-safe").close();
 $("safe-go").onclick = async () => {
-  try { await api("/api/safe-mode", { body: { enabled: false, confirm: $("safe-input").value } }); $("dlg-safe").close(); refreshState(); }
+  try { await api("/api/safe-mode", { body: { enabled: false } }); $("dlg-safe").close(); refreshState(); }
   catch (e) { err($("safe-error"), e.message); }
 };
 

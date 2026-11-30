@@ -17,6 +17,7 @@
     <div class="card narrow">
       <h1>iCloud Photo Cleaner</h1>
       <p class="muted">Sort your iCloud Photos and delete many at once. Your password is sent only to Apple and is never saved.</p>
+      <p id="resume-note" class="muted" hidden>Signing you back in…</p>
       <form id="login-form">
         <label>Apple ID <input id="apple-id" type="email" autocomplete="username" required></label>
         <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
@@ -58,7 +59,11 @@
       <span id="account" class="muted"></span>
       <span id="scan-status" class="muted"></span>
       <span class="spacer"></span>
-      <button id="safe-btn" class="badge"></button>
+      <label id="safe-switch" class="switch" title="Dry run shows what would be deleted and changes nothing">
+        <input type="checkbox" id="safe-toggle">
+        <span class="track"><span class="knob"></span></span>
+        <span id="safe-label">Dry run</span>
+      </label>
       <button id="rescan-btn" class="ghost">Rescan</button>
       <button id="logout-btn" class="ghost">Sign out</button>
     </header>
@@ -157,14 +162,13 @@
 
   <!-- Safe mode off -->
   <dialog id="dlg-safe">
-    <h2>Turn off safe mode?</h2>
-    <p>Safe mode does a dry run: it shows what would be deleted and changes nothing. With it off, deletes are real and items move to <b>Recently Deleted</b> in iCloud, where Apple keeps them for about 30 days.</p>
-    <p>Type <code>REAL DELETES</code> to continue.</p>
-    <input id="safe-input" autocomplete="off">
+    <h2>Turn off dry run?</h2>
+    <p>With dry run on, a delete only shows what would happen and changes nothing. With it off, deletes are real and items move to <b>Recently Deleted</b> in iCloud, where Apple keeps them for about 30 days.</p>
+    <p class="muted">You'll still see a review screen and confirm before each delete. Dry run turns back on every time you open the app.</p>
     <p id="safe-error" class="error" hidden></p>
     <div class="actions">
-      <button id="safe-cancel" class="ghost">Keep safe mode on</button>
-      <button id="safe-go" class="danger">Turn off safe mode</button>
+      <button id="safe-cancel" class="ghost">Keep dry run on</button>
+      <button id="safe-go" class="danger">Turn off dry run</button>
     </div>
   </dialog>
 

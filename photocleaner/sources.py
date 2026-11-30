@@ -147,6 +147,21 @@ class ICloudSource:
             return "2fa"
         return "ok"
 
+    def resume(self, apple_id: str) -> bool:
+        """Sign back in with the saved Apple session, without a password.
+        Returns False if Apple wants a fresh sign-in."""
+        from pyicloud import PyiCloudService
+
+        try:
+            api = PyiCloudService(apple_id, None, cookie_directory=str(self.session_dir))
+            if api.requires_2fa or api.requires_2sa or not api.is_trusted_session:
+                return False
+        except Exception:  # noqa: BLE001 - expired or missing session
+            LOG.info("Saved session couldn't be reused; a normal sign-in is needed.", exc_info=True)
+            return False
+        self.api = api
+        return True
+
     def verify_2fa(self, code: str) -> bool:
         if self.api is None:
             raise SourceError("Sign in first.")
@@ -328,6 +343,9 @@ class DemoSource:
 
     def resend_2fa(self, sms: bool = False) -> str:
         return "sms" if sms else "device"
+
+    def resume(self, apple_id: str) -> bool:
+        return False
 
     def _build(self) -> None:
         start = datetime(2015, 1, 1, tzinfo=timezone.utc)

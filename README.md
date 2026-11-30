@@ -8,7 +8,7 @@ It runs entirely on your own computer. It opens in your web browser at a private
 
 - Shows your whole iCloud library as a thumbnail grid
 - Sorts by date taken, date added, size or file name
-- Filters by type (photos, videos, Live Photos, screenshots), album, date range, file size, file type and file name
+- Filters by type (photos, videos, Live Photos, screenshots), album, "not in any album", date range, file size, file type and file name
 - Finds likely duplicates (same size, dimensions and capture time) and can select every extra copy while keeping one
 - Selects in bulk: click, Shift+click for a range, or "Select all matching" for everything the filters show
 - **Albums:** creates new iCloud albums and adds the selected photos to them. Albums show up in Photos on all your devices; photos stay in your library and take no extra space.
@@ -26,13 +26,13 @@ Only small thumbnails are sent to Anthropic, and only when you press Start. Vide
 
 ## Safety
 
-- **Safe mode is on every time you start the app.** In safe mode a delete is only a dry run: you see exactly what would be deleted and a log is written, but nothing changes in iCloud.
-- Turning safe mode off needs you to type `REAL DELETES`.
+- **Dry run is on every time you start the app.** In dry run a delete only shows exactly what would be deleted and writes a log, but nothing changes in iCloud.
+- Turn dry run off with the switch at the top (it asks you to confirm once).
 - Every delete shows a review screen first (count, total size, date range, thumbnails) and needs you to type a phrase like `DELETE 214`.
 - Deletes run in small batches with a pause between them, and you can stop at any time.
 - Every item is written to a log file (CSV) in `~/.icloud-photo-cleaner/logs` (on Windows: `C:\Users\<you>\.icloud-photo-cleaner\logs`).
 - Deleted items go to **Recently Deleted** in iCloud, where Apple keeps them for about 30 days. You can recover them from the Photos app or icloud.com during that time.
-- Your password is never stored. After you sign in, Apple's session token is kept in `~/.icloud-photo-cleaner/session` so you don't need a 2FA code every time. Click **Sign out** or delete that folder to remove it.
+- Your password is never stored. After you sign in, Apple's session token is kept in `~/.icloud-photo-cleaner/session`, so the app signs you back in by itself next time (until Apple expires the session, usually after a couple of months). Click **Sign out** to remove it.
 - The app only accepts connections from your own computer and uses a secret per-launch key, so other websites can't control it.
 
 **Try the demo library first.** The sign-in screen has a "Try the demo library" button that loads 630 fake items so you can try every feature, including real deletes, with zero risk.
