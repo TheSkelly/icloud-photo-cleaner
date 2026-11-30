@@ -38,7 +38,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          if [ "${{ matrix.arch }}" = "intel" ]; then
+            # cryptography has no ready-made Intel wheel, so it's compiled here.
+            # Link OpenSSL statically so the app doesn't depend on (and clash
+            # with) whichever libssl the Mac happens to have.
+            export OPENSSL_DIR="$(brew --prefix openssl@3)"
+            export OPENSSL_STATIC=1
+          fi
+          pip install -r requirements-dev.txt
       - name: Make icon
         run: |
           python packaging/make_icon.py icon.png
