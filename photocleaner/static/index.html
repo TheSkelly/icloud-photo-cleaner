@@ -55,97 +55,126 @@
   <!-- Main -->
   <section id="screen-main" class="screen" hidden>
     <header class="topbar">
-      <strong>iCloud Photo Cleaner</strong>
-      <span id="account" class="muted"></span>
-      <span id="scan-status" class="muted"></span>
+      <div class="brand"><span class="logo" aria-hidden="true"></span>Photo Cleaner</div>
+      <div class="scan">
+        <span id="scan-status" class="muted small"></span>
+        <div class="scan-bar" id="scan-bar-wrap" hidden><i id="scan-bar"></i></div>
+      </div>
       <span class="spacer"></span>
       <label id="safe-switch" class="switch" title="Dry run shows what would be deleted and changes nothing">
         <input type="checkbox" id="safe-toggle">
         <span class="track"><span class="knob"></span></span>
         <span id="safe-label">Dry run</span>
       </label>
-      <button id="rescan-btn" class="ghost">Rescan</button>
-      <button id="logout-btn" class="ghost">Sign out</button>
+      <span id="account" class="account muted small"></span>
+      <button id="rescan-btn" class="ghost small" title="Check iCloud for new or removed photos">Refresh</button>
+      <button id="logout-btn" class="ghost small">Sign out</button>
     </header>
 
     <div class="layout">
-      <aside class="filters">
-        <h3>AI search</h3>
-        <input id="ai" type="search" placeholder="e.g. memes, receipts, dogs">
-        <p id="ai-status" class="muted small"></p>
-        <div class="ai-btns">
-          <button id="ai-open" class="ghost small">Analyze photos…</button>
-          <button id="ai-stop" class="ghost small" hidden>Stop</button>
+      <aside class="side">
+        <div class="searchbox">
+          <input id="ai" type="search" placeholder="Search photos: dogs, receipts, memes…" aria-label="AI search">
+          <p id="ai-status" class="muted small"></p>
+          <div class="ai-btns">
+            <button id="ai-open" class="ghost small">Analyze photos…</button>
+            <button id="ai-stop" class="ghost small" hidden>Stop analyzing</button>
+          </div>
         </div>
-        <h3>Show</h3>
-        <div class="seg" id="kind">
-          <button data-v="all" class="on">All</button>
-          <button data-v="image">Photos</button>
-          <button data-v="movie">Videos</button>
-          <button data-v="live">Live</button>
-          <button data-v="screenshot">Screenshots</button>
-        </div>
-        <label>Album <select id="album"><option value="">Whole library</option></select></label>
+
+        <h3>Quick views</h3>
+        <nav id="views" class="views">
+          <button data-view="all"><span>All items</span><b id="n-all"></b></button>
+          <button data-view="no_album"><span>Not in any album</span><b id="n-no_album"></b></button>
+          <button data-view="screenshot"><span>Screenshots</span><b id="n-screenshot"></b></button>
+          <button data-view="movie"><span>Videos</span><b id="n-movie"></b></button>
+          <button data-view="dups"><span>Likely duplicates</span><b id="n-dups"></b></button>
+          <button data-view="large"><span>Large files (25 MB+)</span><b id="n-large"></b></button>
+        </nav>
+
+        <h3>Albums</h3>
+        <select id="album" aria-label="Album"><option value="">Whole library</option></select>
         <div id="album-note" class="muted small" hidden></div>
-        <label>Sort by
-          <select id="sort">
-            <option value="taken_desc">Date taken, newest first</option>
-            <option value="taken_asc">Date taken, oldest first</option>
-            <option value="added_desc">Recently added</option>
-            <option value="size_desc">Largest first</option>
-            <option value="size_asc">Smallest first</option>
-            <option value="name_asc">File name</option>
-          </select>
-        </label>
-        <div class="row2 dates">
-          <label>Taken from <input id="date_from" type="date"></label>
-          <label>Taken to <input id="date_to" type="date"></label>
-        </div>
-        <div class="row2">
-          <label>Min MB <input id="min_mb" type="number" min="0" step="any"></label>
-          <label>Max MB <input id="max_mb" type="number" min="0" step="any"></label>
-        </div>
-        <label>File type
-          <select id="ext">
-            <option value="">Any</option><option>heic</option><option>jpg</option><option>png</option>
-            <option>mov</option><option>mp4</option><option>dng</option><option>gif</option>
-          </select>
-        </label>
-        <label>File name contains <input id="text" type="search"></label>
-        <label class="check"><input id="duplicates_only" type="checkbox"> Likely duplicates only</label>
-        <button id="reset-filters" class="ghost small">Reset filters</button>
+
+        <details id="more-filters">
+          <summary>More filters</summary>
+          <div class="row2 dates">
+            <label>Taken from <input id="date_from" type="date"></label>
+            <label>Taken to <input id="date_to" type="date"></label>
+          </div>
+          <div class="row2">
+            <label>Min MB <input id="min_mb" type="number" min="0" step="any"></label>
+            <label>Max MB <input id="max_mb" type="number" min="0" step="any"></label>
+          </div>
+          <label>File type
+            <select id="ext">
+              <option value="">Any</option><option>heic</option><option>jpg</option><option>png</option>
+              <option>mov</option><option>mp4</option><option>dng</option><option>gif</option>
+            </select>
+          </label>
+          <label>File name contains <input id="text" type="search"></label>
+          <label class="check"><input id="duplicates_only" type="checkbox"> Likely duplicates only</label>
+        </details>
+        <button id="reset-filters" class="ghost small wide">Clear all filters</button>
       </aside>
 
       <main>
-        <div class="selbar">
-          <span id="result-count"></span>
+        <div class="viewhead">
+          <div>
+            <h2 id="view-title">All items</h2>
+            <span id="result-count" class="muted"></span>
+          </div>
           <span class="spacer"></span>
-          <button id="sel-all" class="ghost small">Select all matching</button>
-          <button id="sel-dups" class="ghost small" title="Selects every extra copy and keeps the oldest one of each set">Select duplicate extras</button>
-          <button id="sel-clear" class="ghost small">Clear</button>
-          <span id="sel-count" class="muted"></span>
-          <button id="album-btn" class="primary" disabled>Add to album…</button>
-          <button id="delete-btn" class="danger" disabled>Delete selected…</button>
+          <label class="inline">Sort
+            <select id="sort">
+              <option value="taken_desc">Newest first</option>
+              <option value="taken_asc">Oldest first</option>
+              <option value="added_desc">Recently added</option>
+              <option value="size_desc">Largest first</option>
+              <option value="size_asc">Smallest first</option>
+              <option value="name_asc">File name</option>
+            </select>
+          </label>
         </div>
-        <p class="tip muted">Click to select. Shift+click to select a range.</p>
+        <div class="toolbar">
+          <div class="seg" id="kind">
+            <button data-v="all" class="on">All</button>
+            <button data-v="image">Photos</button>
+            <button data-v="movie">Videos</button>
+            <button data-v="live">Live</button>
+            <button data-v="screenshot">Screenshots</button>
+          </div>
+          <span class="spacer"></span>
+          <button id="sel-all" class="ghost small">Select all</button>
+          <button id="sel-dups" class="ghost small" title="Selects every extra copy and keeps the oldest one of each set">Select duplicate extras</button>
+        </div>
+        <p class="tip muted small">Click photos to select them. Shift+click selects a range.</p>
         <div id="grid" class="grid"></div>
         <div id="more" class="more"></div>
       </main>
     </div>
+
+    <div id="actionbar" class="actionbar" hidden>
+      <span id="sel-count"></span>
+      <span id="sel-size" class="muted"></span>
+      <button id="sel-clear" class="ghost small">Clear</button>
+      <span class="spacer"></span>
+      <button id="album-btn" class="primary" disabled>Add to album…</button>
+      <button id="delete-btn" class="danger" disabled>Delete…</button>
+    </div>
+    <div id="toast" class="toast" hidden></div>
   </section>
 
-  <!-- Delete review -->
+  <!-- Delete: preview, then Yes / No -->
   <dialog id="dlg-delete">
-    <h2 id="del-title">Review before deleting</h2>
+    <h2 id="del-title">Delete these items?</h2>
     <div id="del-mode"></div>
-    <ul id="del-summary" class="summary"></ul>
     <div id="del-sample" class="sample"></div>
-    <p>To confirm, type <code id="del-phrase"></code> below.</p>
-    <input id="del-input" autocomplete="off" spellcheck="false">
+    <ul id="del-summary" class="summary"></ul>
     <p id="del-error" class="error" hidden></p>
     <div class="actions">
-      <button id="del-cancel" class="ghost">Cancel</button>
-      <button id="del-go" class="danger" disabled>Delete</button>
+      <button id="del-cancel" class="ghost">No, keep them</button>
+      <button id="del-go" class="danger">Yes, delete</button>
     </div>
   </dialog>
 
@@ -165,7 +194,7 @@
   <dialog id="dlg-safe">
     <h2>Turn off dry run?</h2>
     <p>With dry run on, a delete only shows what would happen and changes nothing. With it off, deletes are real and items move to <b>Recently Deleted</b> in iCloud, where Apple keeps them for about 30 days.</p>
-    <p class="muted">You'll still see a review screen and confirm before each delete. Dry run turns back on every time you open the app.</p>
+    <p class="muted">You'll still see a preview and a Yes / No question before each delete. Dry run turns back on every time you open the app.</p>
     <p id="safe-error" class="error" hidden></p>
     <div class="actions">
       <button id="safe-cancel" class="ghost">Keep dry run on</button>
@@ -193,7 +222,7 @@
     <p class="muted small">Claude looks at a small thumbnail of each photo once and tags it (meme, receipt, dog, screenshot and so on). After that, AI search is instant and free. Only thumbnails are sent to Anthropic, and only when you press Start. Videos are skipped.</p>
     <div id="ai-key-wrap">
       <label>Anthropic API key <input id="ai-key" type="password" placeholder="sk-ant-…" autocomplete="off"></label>
-      <p class="muted small">Get one at console.anthropic.com. It's saved in your computer's keychain, not in a file.</p>
+      <p class="muted small">Get one at console.anthropic.com. It's saved on this computer in a private file only you can read, so you only enter it once.</p>
     </div>
     <p id="ai-key-ok" class="small" hidden>API key saved. <button id="ai-key-clear" class="ghost small">Remove key</button></p>
     <label>Model <select id="ai-model"></select></label>

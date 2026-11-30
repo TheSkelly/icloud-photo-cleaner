@@ -114,6 +114,17 @@ def explain_icloud_error(exc: Exception) -> str:
     return f"{msg} (Details: {name}: {detail})" if detail else f"{msg} ({name})"
 
 
+def _no_keychain() -> None:
+    """With no password, pyicloud looks one up in the Mac Keychain, and macOS
+    asks for your login password to allow it. This app never stores your
+    Apple password there, so skip the lookup (and the prompt)."""
+    try:
+        import pyicloud.base as base
+        base.get_password_from_keyring = lambda _user: None
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class ICloudSource:
     """Talks to iCloud Photos through the unofficial web API (pyicloud)."""
 
@@ -158,6 +169,7 @@ class ICloudSource:
         Returns False if Apple wants a fresh sign-in."""
         from pyicloud import PyiCloudService
 
+        _no_keychain()
         try:
             api = PyiCloudService(apple_id, None, cookie_directory=str(self.session_dir))
             if api.requires_2fa or api.requires_2sa or not api.is_trusted_session:

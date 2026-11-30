@@ -146,7 +146,7 @@ def create_app(token: str | None = None, home: Path | None = None) -> FastAPI:
     if home is None:
         setup_logging(st.home)
         threading.Thread(target=st.try_resume, daemon=True).start()
-    st.keys = KeyStore()
+    st.keys = KeyStore(st.home)
     st.model = DEFAULT_MODEL
     app = FastAPI(title="iCloud Photo Cleaner", docs_url=None, redoc_url=None)
     app.state.token = token

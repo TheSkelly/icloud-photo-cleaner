@@ -79,32 +79,70 @@ def _words(text: str) -> list[str]:
 
 
 class KeyStore:
-    """Keeps the Anthropic API key in the OS keychain (Keychain on Mac,
-    Credential Manager on Windows). Falls back to memory only."""
+    """Keeps the Anthropic API key in a private file in the app's folder
+    (readable only by you).
 
-    def __init__(self) -> None:
+    Earlier versions used the Mac Keychain. An app that isn't signed by an
+    Apple developer account makes macOS ask for your login password every
+    time it reads the Keychain, and the app read it on every status check,
+    so people got asked again and again. Now the Keychain is read at most
+    once, to move an existing key into the file, and never again."""
+
+    def __init__(self, home: Path | None = None) -> None:
         self._mem: str | None = None
+        self._loaded = False
+        self.file = home / "anthropic_key" if home else None
+        self.marker = home / ".keychain_checked" if home else None
 
     def get(self) -> str | None:
-        if self._mem:
+        if self._loaded:
+            return self._mem
+        self._loaded = True
+        if self.file is None:
             return self._mem
         try:
-            import keyring
-            return keyring.get_password(KEYRING_SERVICE, "anthropic_api_key")
-        except Exception:  # noqa: BLE001
-            return None
+            self._mem = self.file.read_text("utf-8").strip() or None
+        except OSError:
+            self._mem = None
+        if self._mem is None and self.marker is not None and not self.marker.exists():
+            # One-time move from the Keychain. Mark first, so even if this
+            # is cancelled or fails we never ask again.
+            try:
+                self.marker.parent.mkdir(parents=True, exist_ok=True)
+                self.marker.write_text("1")
+                import keyring
+                old = keyring.get_password(KEYRING_SERVICE, "anthropic_api_key")
+                if old:
+                    self._write(old)
+                    self._mem = old
+            except Exception:  # noqa: BLE001
+                pass
+        return self._mem
 
     def set(self, key: str | None) -> bool:
         self._mem = key or None
-        try:
-            import keyring
-            if key:
-                keyring.set_password(KEYRING_SERVICE, "anthropic_api_key", key)
-            else:
-                keyring.delete_password(KEYRING_SERVICE, "anthropic_api_key")
+        self._loaded = True
+        if self.file is None:
             return True
-        except Exception:  # noqa: BLE001
+        try:
+            if key:
+                self._write(key)
+            else:
+                self.file.unlink(missing_ok=True)
+            return True
+        except OSError:
             return False
+
+    def _write(self, key: str) -> None:
+        assert self.file is not None
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.file.with_suffix(".tmp")
+        tmp.write_text(key, "utf-8")
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+        tmp.replace(self.file)
 
 
 def claude_tagger(api_key: str, model: str) -> Callable[[list[bytes]], list[dict]]:

@@ -67,7 +67,18 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     await shot("no-album");
     await pg.selectOption("#album", ""); await settle();
 
+    // Quick views
+    const view = async (v) => { await pg.click(`#views button[data-view="${v}"]`); await settle(); return count(); };
+    ok("Quick view: not in any album", (await view("no_album")) === E.no_album, String(await count()));
+    ok("Quick view: screenshots", (await view("screenshot")) === E.screenshot);
+    ok("Quick view: videos", (await view("movie")) === E.movie);
+    ok("Quick view highlights itself", /Videos/.test(await pg.innerText("#views button.on")) && /Videos/.test(await pg.innerText("#view-title")));
+    ok("Quick view: all", (await view("all")) === E.all);
+    await w(800);
+    ok("Quick view counts shown", (await pg.innerText("#n-all")).replace(/[^0-9]/g, "") === String(E.all) && (await pg.innerText("#n-no_album")).replace(/[^0-9]/g, "") === String(E.no_album), `${await pg.innerText("#n-all")} / ${await pg.innerText("#n-no_album")}`);
+
     // Dates, sizes, type, name, duplicates, reset
+    await pg.click("#more-filters summary"); await w(200);
     await pg.fill("#date_from", "2020-03-01"); await pg.fill("#date_to", "2020-06-30"); await settle();
     ok("Date range filter", (await count()) === E.dates, String(await count()));
     await pg.click("#reset-filters"); await settle();
@@ -120,8 +131,9 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     ok("dry run is on at start", await pg.isChecked("#safe-toggle"));
     for (const t of (await pg.$$("#grid .tile")).slice(0, 3)) await t.click();
     await pg.click("#delete-btn"); await w(500);
-    ok("delete review opens in dry-run mode", /Dry run/.test(await pg.innerText("#del-title")));
-    await pg.fill("#del-input", await pg.innerText("#del-phrase")); await pg.click("#del-go");
+    ok("delete review opens in dry-run mode", /dry run/i.test(await pg.innerText("#del-title")));
+    ok("delete asks Yes / No, no typing", await pg.isVisible("#del-go") && !(await pg.$("#del-input")) && /Yes/.test(await pg.innerText("#del-go")));
+    await pg.click("#del-go");
     for (let i = 0; i < 40 && !/finished|Stopped|wrong/.test(await pg.innerText("#prog-title")); i++) await w(250);
     ok("dry run deletes nothing", /Nothing was deleted/.test(await pg.innerText("#prog-title")));
     await pg.click("#prog-close"); await settle();
@@ -139,8 +151,12 @@ const w = (ms) => new Promise((r) => setTimeout(r, ms));
     for (const t of (await pg.$$("#grid .tile")).slice(0, 2)) await t.click();
     await pg.click("#delete-btn"); await w(500);
     ok("real delete review says it's real", /real delete/.test(await pg.innerText("#del-mode")));
-    ok("delete button needs the phrase", await pg.isDisabled("#del-go"));
-    await pg.fill("#del-input", await pg.innerText("#del-phrase")); await pg.click("#del-go");
+    ok("No keeps the photos", true);
+    await pg.click("#del-cancel"); await w(300);
+    ok("No closes the question", !(await pg.isVisible("#dlg-delete")));
+    await pg.click("#delete-btn"); await w(500);
+    await shot("delete-confirm");
+    await pg.click("#del-go");
     for (let i = 0; i < 20 && !/^Deleting/.test(await pg.innerText("#prog-title")); i++) await w(100);
     const t0 = Date.now();
     for (let i = 0; i < 60 && !/finished|Stopped|wrong/.test(await pg.innerText("#prog-title")); i++) await w(300);

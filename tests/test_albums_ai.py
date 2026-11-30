@@ -277,3 +277,34 @@ def test_bad_key_stops_analysis_right_away(tmp_path, monkeypatch):
     until(lambda: index.job["state"] != "running")
     assert index.job["state"] == "error"
     assert len(calls) <= ai_mod.WORKERS + 1
+
+
+def test_api_key_kept_in_private_file_and_keychain_read_at_most_once(tmp_path, monkeypatch):
+    import sys
+    import types
+    reads = []
+    fake = types.ModuleType("keyring")
+    fake.get_password = lambda svc, user: reads.append(user) or "sk-ant-old"
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+
+    ks = ai_mod.KeyStore(tmp_path)
+    for _ in range(20):  # the app checks the key on every status poll
+        assert ks.get() == "sk-ant-old"
+    assert reads == ["anthropic_api_key"]  # moved over once
+    assert (tmp_path / "anthropic_key").read_text() == "sk-ant-old"
+    assert oct((tmp_path / "anthropic_key").stat().st_mode & 0o777) == "0o600"
+
+    again = ai_mod.KeyStore(tmp_path)  # next launch
+    assert again.get() == "sk-ant-old" and reads == ["anthropic_api_key"]
+    again.set(None)
+    assert ai_mod.KeyStore(tmp_path).get() is None and reads == ["anthropic_api_key"]
+    ai_mod.KeyStore(tmp_path).set("sk-ant-new")
+    assert ai_mod.KeyStore(tmp_path).get() == "sk-ant-new"
+
+
+def test_resume_never_reads_the_keychain(monkeypatch):
+    import pyicloud.base as base
+    from photocleaner import sources
+    monkeypatch.setattr(base, "get_password_from_keyring", lambda u: (_ for _ in ()).throw(AssertionError("keychain read")))
+    sources._no_keychain()
+    assert base.get_password_from_keyring("someone@example.com") is None

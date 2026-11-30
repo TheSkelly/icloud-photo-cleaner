@@ -18,7 +18,7 @@ It runs entirely on your own computer. It opens in your web browser at a private
 ## AI search setup
 
 1. Get an API key at [console.anthropic.com](https://console.anthropic.com). Usage is billed to that account.
-2. Click **Analyze photos…**, paste the key and pick a model. The key is stored in your computer's keychain.
+2. Click **Analyze photos…**, paste the key and pick a model. The key is saved in a private file in the app's folder (only you can read it), so the app never has to ask the Mac Keychain, which made macOS ask for your password over and over.
 3. The dialog shows how many photos will be analyzed and the estimated cost before you start. Rough costs per 10,000 photos: Claude Opus 5.5 about $19, Claude Sonnet 5.5 about $10, Claude Haiku 5.5 about $0.50.
 4. Each photo is analyzed once; results are saved on your computer, so searching afterwards is free. Tip: set filters first (for example only Screenshots) to analyze just those.
 
@@ -28,7 +28,7 @@ Only small thumbnails are sent to Anthropic, and only when you press Start. Vide
 
 - **Dry run is on every time you start the app.** In dry run a delete only shows exactly what would be deleted and writes a log, but nothing changes in iCloud.
 - Turn dry run off with the switch at the top (it asks you to confirm once).
-- Every delete shows a review screen first (count, total size, date range, thumbnails) and needs you to type a phrase like `DELETE 214`.
+- Every delete shows a review screen first (count, total size, date range, thumbnails) then asks a plain Yes / No question. "No" is the default.
 - Deletes run in small batches with a pause between them, and you can stop at any time.
 - Every item is written to a log file (CSV) in `~/.icloud-photo-cleaner/logs` (on Windows: `C:\Users\<you>\.icloud-photo-cleaner\logs`).
 - Deleted items go to **Recently Deleted** in iCloud, where Apple keeps them for about 30 days. You can recover them from the Photos app or icloud.com during that time.

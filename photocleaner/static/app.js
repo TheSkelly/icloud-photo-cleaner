@@ -64,6 +64,12 @@ async function refreshState() {
     sc.state === "scanning" ? `Loading library… ${sc.loaded.toLocaleString()}${sc.total ? " of " + sc.total.toLocaleString() : ""}` :
     sc.state === "error" ? `Loading failed: ${sc.error}` :
     sc.state === "done" ? `${sc.loaded.toLocaleString()} items loaded` : "";
+  const scanning = sc.state === "scanning";
+  $("scan-bar-wrap").hidden = !scanning;
+  if (scanning) {
+    const got = sc.from_cache ? sc.fetched : sc.loaded;
+    $("scan-bar").style.width = sc.total ? `${Math.min(100, (100 * got) / sc.total)}%` : "8%";
+  }
   return st;
 }
 
@@ -74,6 +80,7 @@ async function poll() {
     if (st && st.signed_in) {
       const sc = st.scan;
       const finished = S.lastScanState === "scanning" && sc && sc.state !== "scanning";
+      if (finished || (S.lastScanState == null && sc && sc.state === "done")) refreshCounts();
       if (sc && (finished || (sc.loaded !== S.lastLoaded && (sc.state !== "scanning" || sc.loaded - S.lastLoaded >= 500 || S.lastLoaded < 0)))) {
         S.lastLoaded = sc.loaded;
         reload(true);
@@ -159,11 +166,57 @@ let debounce;
 [...FIELDS, "sort", "duplicates_only"].forEach((k) => {
   $(k).addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(reload, 300); });
 });
-$("reset-filters").onclick = () => {
-  FIELDS.forEach((k) => $(k).value = ""); $("duplicates_only").checked = false; $("sort").value = "taken_desc";
+function clearFilters() {
+  FIELDS.forEach((k) => $(k).value = ""); $("duplicates_only").checked = false;
   document.querySelectorAll("#kind button").forEach((x) => x.classList.toggle("on", x.dataset.v === "all"));
-  reload();
+}
+$("reset-filters").onclick = () => { clearFilters(); $("sort").value = "taken_desc"; reload(); };
+
+// Quick views: one click sets up a common clean-up filter.
+const VIEWS = {
+  all: { title: "All items", f: {} },
+  no_album: { title: "Not in any album", f: { album: "__no_album__" } },
+  screenshot: { title: "Screenshots", f: { kind: "screenshot" } },
+  movie: { title: "Videos", f: { kind: "movie" } },
+  dups: { title: "Likely duplicates", f: { duplicates_only: "1" } },
+  large: { title: "Large files", f: { min_mb: "25" } },
 };
+function applyView(name) {
+  clearFilters();
+  const f = VIEWS[name].f;
+  Object.entries(f).forEach(([k, v]) => {
+    if (k === "kind") document.querySelectorAll("#kind button").forEach((x) => x.classList.toggle("on", x.dataset.v === v));
+    else if (k === "duplicates_only") $("duplicates_only").checked = true;
+    else $(k).value = v;
+  });
+  reload();
+}
+document.querySelectorAll("#views button").forEach((b) => b.onclick = () => applyView(b.dataset.view));
+function currentView() {
+  const f = { ...S.filters }; if (f.kind === "all") delete f.kind;
+  const same = (a, b) => { const ka = Object.keys(a), kb = Object.keys(b); return ka.length === kb.length && ka.every((k) => a[k] === b[k]); };
+  return Object.keys(VIEWS).find((n) => same(f, VIEWS[n].f)) || null;
+}
+function paintView() {
+  const v = currentView();
+  document.querySelectorAll("#views button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+  const f = S.filters;
+  $("view-title").textContent = v ? VIEWS[v].title
+    : f.ai ? `“${f.ai}”`
+    : f.album && f.album !== "__no_album__" ? f.album
+    : "Filtered";
+  const advanced = ["date_from", "date_to", "min_mb", "max_mb", "ext", "text"].some((k) => f[k]) && v !== "large";
+  if (advanced) $("more-filters").open = true;
+}
+async function refreshCounts() {
+  for (const [name, v] of Object.entries(VIEWS)) {
+    try {
+      const q = new URLSearchParams({ kind: "all", ...v.f, offset: 0, limit: 1 });
+      const d = await api("/api/items?" + q);
+      $("n-" + name).textContent = d.total.toLocaleString();
+    } catch { $("n-" + name).textContent = ""; }
+  }
+}
 
 // "Not in any album": show which albums were counted, so surprises are visible.
 async function showAlbumNote() {
@@ -187,6 +240,7 @@ async function showAlbumNote() {
 async function reload(keepScroll = false) {
   readFilters();
   if (S.noteFor !== S.filters.album) { S.noteFor = S.filters.album; showAlbumNote(); }
+  paintView();
   S.offset = 0; S.order = [];
   if (!keepScroll) window.scrollTo(0, 0);
   $("grid").innerHTML = "";
@@ -258,6 +312,9 @@ function paintSel() {
 function updateSel() {
   const n = S.selected.size;
   $("sel-count").textContent = n ? `${n.toLocaleString()} selected` : "";
+  let bytes = 0; S.selected.forEach((i) => { bytes += S.sizes.get(i) || 0; });
+  $("sel-size").textContent = n ? fmtSize(bytes) : "";
+  $("actionbar").hidden = n === 0;
   $("delete-btn").disabled = n === 0;
   $("album-btn").disabled = n === 0;
 }
@@ -277,7 +334,10 @@ $("sel-dups").onclick = async () => {
 };
 $("sel-clear").onclick = () => { S.selected.clear(); paintSel(); };
 
-function alertBox(msg) { $("more").textContent = msg; }
+function alertBox(msg) {
+  const t = $("toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(alertBox.timer); alertBox.timer = setTimeout(() => { t.hidden = true; }, 3500);
+}
 
 // ---------- delete flow ----------
 $("delete-btn").onclick = async () => {
@@ -285,33 +345,34 @@ $("delete-btn").onclick = async () => {
     const plan = await api("/api/delete/plan", { body: { ids: [...S.selected] } });
     S.plan = plan;
     const s = plan.summary;
-    $("del-title").textContent = plan.dry_run ? "Dry run: review what would be deleted" : "Review before deleting";
+    const n = s.count.toLocaleString(), items = s.count === 1 ? "item" : "items";
+    $("del-title").textContent = plan.dry_run ? `Try deleting ${n} ${items}? (dry run)` : `Delete ${n} ${items}?`;
     $("del-mode").innerHTML = plan.dry_run
-      ? `<div class="mode dry"><b>Dry run is on.</b> Nothing will be deleted. You'll get a list of what would have been.</div>`
-      : `<div class="mode real"><b>This is a real delete.</b> Items go to Recently Deleted in iCloud, where Apple keeps them for about 30 days. This affects every device using this iCloud account.</div>`;
-    $("del-summary").innerHTML = `
-      <li><b>${s.count.toLocaleString()}</b> items (${s.photos.toLocaleString()} photos, ${s.videos.toLocaleString()} videos)</li>
-      <li><b>${fmtSize(s.total_size)}</b> in total</li>
-      <li>Taken between ${fmtDate(s.oldest)} and ${fmtDate(s.newest)}</li>
-      ${s.missing ? `<li class="error">${s.missing} selected items are no longer in the library and will be skipped</li>` : ""}`;
+      ? `<div class="mode dry"><b>Dry run is on.</b> Nothing will be deleted. You'll see what would have been.</div>`
+      : `<div class="mode real"><b>This is a real delete.</b> They go to Recently Deleted in iCloud, where Apple keeps them for about 30 days, and disappear from all your devices.</div>`;
     $("del-sample").innerHTML = plan.sample.map((it) =>
       `<img loading="lazy" title="${escapeHtml(it.filename)}" src="/api/thumb/${encodeURIComponent(it.id)}?t=${TOKEN}">`).join("") +
       (s.count > plan.sample.length ? `<div class="muted small">+${(s.count - plan.sample.length).toLocaleString()} more</div>` : "");
-    $("del-phrase").textContent = plan.phrase;
-    $("del-input").value = ""; $("del-go").disabled = true; err($("del-error"));
-    $("del-go").textContent = plan.dry_run ? "Run dry run" : `Delete ${s.count.toLocaleString()} items`;
+    $("del-summary").innerHTML = `
+      <li>${s.photos.toLocaleString()} photos and ${s.videos.toLocaleString()} videos, <b>${fmtSize(s.total_size)}</b></li>
+      <li>Taken between ${fmtDate(s.oldest)} and ${fmtDate(s.newest)}</li>
+      ${s.missing ? `<li class="error">${s.missing} selected items are no longer in the library and will be skipped</li>` : ""}`;
+    err($("del-error"));
+    $("del-go").disabled = false;
+    $("del-go").textContent = plan.dry_run ? "Yes, do a dry run" : `Yes, delete ${n}`;
     $("dlg-delete").showModal();
-    $("del-input").focus();
+    $("del-cancel").focus();  // the safe choice is the default
   } catch (e) { alertBox(e.message); }
 };
-$("del-input").addEventListener("input", () => { $("del-go").disabled = $("del-input").value.trim() !== S.plan.phrase; });
 $("del-cancel").onclick = () => $("dlg-delete").close();
 $("del-go").onclick = async () => {
+  $("del-go").disabled = true;
   try {
-    const job = await api("/api/delete/execute", { body: { plan_id: S.plan.plan_id, phrase: $("del-input").value } });
+    // The server still requires the plan's confirmation phrase; answering Yes supplies it.
+    const job = await api("/api/delete/execute", { body: { plan_id: S.plan.plan_id, phrase: S.plan.phrase } });
     $("dlg-delete").close();
     openProgress(job);
-  } catch (e) { err($("del-error"), e.message); }
+  } catch (e) { err($("del-error"), e.message); $("del-go").disabled = false; }
 };
 
 function openProgress(job) {
@@ -332,7 +393,7 @@ async function tickProgress() {
     j.state === "done" ? (j.dry_run ? "Dry run finished. Nothing was deleted." : "Delete finished") :
     j.state === "cancelled" ? "Stopped" : `Something went wrong: ${j.error}`;
   $("prog-stop").hidden = true; $("prog-close").hidden = false;
-  if (!j.dry_run) { S.selected.clear(); updateSel(); reload(true); }
+  if (!j.dry_run) { S.selected.clear(); updateSel(); reload(true); refreshCounts(); }
 }
 $("prog-stop").onclick = () => api("/api/delete/cancel", { body: {} });
 $("prog-close").onclick = () => $("dlg-progress").close();
@@ -391,7 +452,7 @@ async function tickAlbum() {
     // Photos just added drop out of "Not in any album" (and show up in that album) right away.
     S.selected.clear(); updateSel();
     S.noteFor = null;  // refresh the album counts too
-    reload(true);
+    reload(true); refreshCounts();
   } else err($("alb-error"), job.error || "Something went wrong.");
 }
 

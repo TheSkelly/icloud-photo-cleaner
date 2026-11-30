@@ -1,6 +1,6 @@
 """iCloud Photo Cleaner: browse, sort and safely mass delete iCloud Photos."""
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 
 def _use_bundled_certificates() -> None:
