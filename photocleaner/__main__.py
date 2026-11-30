@@ -55,6 +55,13 @@ def self_test() -> None:
 
 
 def main() -> None:
+    import sys
+    # A windowed app (no console) has no stdout/stderr; some libraries call
+    # sys.stdout.isatty() on import, so give them a harmless stand-in.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--browser", action="store_true",
